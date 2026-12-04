@@ -256,17 +256,31 @@ describe('registry sources', () => {
     expect(task.taskName).toBe('greet');
   });
 
-  it('falls back to what the host registered when the source has no such file', async () => {
+  it('never falls back to a class path the host registered', async () => {
     fs.mkdirSync(path.join(tmp, 'lib'));
     const registry = new TaskRegistry({
       sources: { lib: { root: path.join(tmp, 'lib') } },
     }).registerClassPath('tasks.Echo', HostEcho);
 
-    const task = await registry.create('lib:tasks.Echo', {}, {});
-    expect(task.taskName).toBe('host-echo');
+    await expect(registry.create('lib:tasks.Echo', {}, {})).rejects.toThrow(
+      /Source "lib" \(.*lib\): cannot resolve task "lib:tasks\.Echo".*Searched:/s,
+    );
   });
 
-  it('rejects an unknown namespace', async () => {
-    await expect(new TaskRegistry().resolve('nope:tasks.X')).rejects.toThrow(/no source named "nope"/);
+  it('falls back to a task the host registered by name', async () => {
+    fs.mkdirSync(path.join(tmp, 'lib'));
+    const registry = new TaskRegistry({
+      sources: { lib: { root: path.join(tmp, 'lib') } },
+    }).register('shell', HostEcho);
+
+    const task = await registry.create('lib:shell', {}, {});
+    expect(task.taskName).toBe('host-echo');
+    expect(registry.fallbackFor('lib:shell')).toBe('shell');
+  });
+
+  it('treats a prefix that is not a declared source as part of a host class path', async () => {
+    await expect(new TaskRegistry().resolve('nope:tasks.X')).rejects.toThrow(
+      /^Cannot resolve task "nope:tasks\.X"/,
+    );
   });
 });

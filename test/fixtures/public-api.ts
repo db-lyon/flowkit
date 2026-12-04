@@ -4,7 +4,12 @@ import type {
   LoadedSources,
   LoadSourcesOptions,
   SourceProfile,
+  SourceFallback,
+  RollbackRecord,
+  EngineConfig,
 } from '@db-lyon/flowkit';
+import { findSourceFallbacks as rootFindSourceFallbacks, resolveName as rootResolveName } from '@db-lyon/flowkit';
+import { findSourceFallbacks as taskFindSourceFallbacks } from '@db-lyon/flowkit/task';
 import type { ShellTaskOptions as RootShellTaskOptions } from '@db-lyon/flowkit';
 import type { ShellTaskOptions as TaskShellTaskOptions } from '@db-lyon/flowkit/task';
 import type {
@@ -329,6 +334,18 @@ const sourceOptions: LoadSourcesOptions = {
 const loadedSources: LoadedSources | undefined = undefined;
 void sourceOptions;
 void loadedSources;
+function sourceNames(loaded: LoadedSources<EngineConfig>, runner: InstanceType<typeof RootFlowRunner>) {
+  const registry = new RootTaskRegistry().useSources(loaded, sourceProfile);
+  const identity: string = registry.resolveName('deploy', 'studio');
+  const scope: string = registry.scopeOf(identity);
+  const viaRoot: SourceFallback[] = rootFindSourceFallbacks(loaded, registry.registeredNames());
+  const viaTask: SourceFallback[] = taskFindSourceFallbacks(loaded, []);
+  const listed: SourceFallback[] = runner.fallbacks;
+  const fallback: string | undefined = registry.fallbackFor('studio:shell');
+  const rec: RollbackRecord = { taskName: 'undeploy', payload: {}, scope: 'studio' };
+  void [scope, viaRoot, viaTask, listed, fallback, rec, rootResolveName('x', 'a')];
+}
+void sourceNames;
 void PublicComposite;
 void publicPrimitives;
 void evaluatorCtx;

@@ -10,8 +10,15 @@ import {
 } from './base-task.js';
 import type { TaskDefinition, OptionSpecs, OutputSpecs } from '../config/schema.js';
 import { resolveTaskDefinition } from './task-resolution.js';
-import { splitSourceName } from '../config/sources.js';
 import { applyOptionDefaults, mergeOptionSpecs, taskClassMetadata } from './options-schema.js';
+import {
+  describeSourceAddress,
+  fallbackOf,
+  resolveName,
+  scriptExtension,
+  sourceScope,
+  type SourceAddress,
+} from './names.js';
 
 export type TaskConstructor = new (
   ctx: TaskContext,
@@ -45,7 +52,15 @@ export interface TaskDescription {
   deprecated?: boolean | string;
   /** The definition's `replaced_by`, else the class's static `replacedBy`. */
   replaced_by?: string;
+  /**
+   * Set when the class path is a source's name for a task the host registered
+   * in code (`A:shell` → `shell`): the registered name it falls back to.
+   */
+  fallback?: string;
 }
+
+/** Candidate files for a class path under a source root; see `SourceProfile.classPathCandidates`. */
+export type ClassPathCandidates = (classPath: string, root: string) => string[];
 
 export interface TaskRegistryOptions {
   /**
@@ -55,13 +70,18 @@ export interface TaskRegistryOptions {
    */
   baseDir?: string;
   /**
-   * Sources a `<source>:<class_path>` is resolved in, keyed by source name
-   * (`studio`, `studio:lib`) — usually `loadSources(...).sources`. The class
-   * path is looked up under the longest matching source's `root`; when no
-   * file is there, it falls back to the same class path without the prefix,
-   * so a source may name tasks the host registered.
+   * Sources a `<source>:<target>` is resolved in, keyed by chain (`studio`,
+   * `studio:lib`): usually `loadSources(...).sources`. See `resolve`.
    */
-  sources?: Record<string, { root: string }>;
+  sources?: Record<string, SourceAddress>;
+  /** Alias name to identity, usually `loadSources(...).aliases`. */
+  aliases?: Record<string, string>;
+  /**
+   * Candidate files for a class path in a source, usually the profile's
+   * `classPathCandidates`. Default: `<p>.ts`, `<p>.js`, `<p>/index.ts`,
+   * `<p>/index.js` under the source root.
+   */
+  classPathCandidates?: ClassPathCandidates;
 }
 
 export class TaskRegistry {
@@ -70,11 +90,67 @@ export class TaskRegistry {
   private dynamicCache = new Map<string, TaskConstructor>();
   /** Where unregistered class paths are looked up; undefined means the cwd. */
   readonly baseDir: string | undefined;
-  private sources: NonNullable<TaskRegistryOptions['sources']>;
+  private sourceMap: Record<string, SourceAddress>;
+  private aliasMap: Record<string, string>;
+  private candidatesFor: ClassPathCandidates | undefined;
 
   constructor(options: TaskRegistryOptions = {}) {
     this.baseDir = options.baseDir;
-    this.sources = options.sources ?? {};
+    this.sourceMap = options.sources ?? {};
+    this.aliasMap = options.aliases ?? {};
+    this.candidatesFor = options.classPathCandidates;
+  }
+
+  /**
+   * Address the sources `loadSources` returned: their roots for class paths and
+   * files, and their aliases. Pass the profile to use its `classPathCandidates`.
+   * Replaces any sources and aliases set before.
+   */
+  useSources(
+    loaded: { sources: Record<string, SourceAddress>; aliases?: Record<string, string> },
+    profile?: { classPathCandidates?: ClassPathCandidates },
+  ): this {
+    this.sourceMap = loaded.sources;
+    this.aliasMap = loaded.aliases ?? {};
+    if (profile?.classPathCandidates) this.candidatesFor = profile.classPathCandidates;
+    this.dynamicCache.clear();
+    return this;
+  }
+
+  /** The sources this registry addresses, keyed by chain. */
+  get sources(): Readonly<Record<string, SourceAddress>> {
+    return this.sourceMap;
+  }
+
+  /** Alias name to identity. */
+  get aliases(): Readonly<Record<string, string>> {
+    return this.aliasMap;
+  }
+
+  /**
+   * Qualify a name from code with the scope it runs in, then follow an alias:
+   * inside scope `A`, `deploy` is `A:deploy`. With no scope (the host), only
+   * the alias is followed, so a host caller may use an identity or an alias.
+   */
+  resolveName(name: string, scope?: string): string {
+    return resolveName(name, scope, this.aliasMap);
+  }
+
+  /**
+   * The source scope work named `name` runs in: the longest source chain the
+   * name (or the identity its alias points to) starts with, or `''` for the host.
+   */
+  scopeOf(name: string): string {
+    return sourceScope(this.resolveName(name), Object.keys(this.sourceMap));
+  }
+
+  /**
+   * The task registered in code a source-qualified name falls back to
+   * (`A:shell` → `shell`), or undefined when the name is not a fallback.
+   */
+  fallbackFor(name: string): string | undefined {
+    if (this.classPathMap.has(name) || this.nameMap.has(name)) return undefined;
+    return fallbackOf(name, Object.keys(this.sourceMap), (n) => this.nameMap.has(n))?.task;
   }
 
   /** Register a task by short name (e.g. `'deploy'`). */
@@ -107,29 +183,87 @@ export class TaskRegistry {
 
   /**
    * Resolve a task constructor by name or class path.
-   * Falls back to dynamic import from the filesystem.
+   *
+   * A name or class path registered exactly as written wins. A name under a
+   * source (`A:target`, the longest matching chain) resolves in that source:
+   *
+   * 1. a file, if the target ends in `.ts`, `.js` or `.mjs`, loaded as a task
+   *    class from under the source root;
+   * 2. a task the host registered in code by name (`register`), such as
+   *    `shell`;
+   * 3. a class path in the source, through `classPathCandidates` (`/` and `.`
+   *    are equivalent).
+   *
+   * A source's class path never falls back to the host's class paths or files:
+   * the error names the source and the candidates tried. Anything else is a
+   * host class path, loaded from `baseDir`.
    */
   async resolve(classPathOrName: string): Promise<TaskConstructor> {
     const builtin =
       this.classPathMap.get(classPathOrName) ?? this.nameMap.get(classPathOrName);
     if (builtin) return builtin;
 
-    const [ns] = splitSourceName(classPathOrName);
-    if (ns !== undefined) {
-      const name = this.sourceFor(classPathOrName);
-      if (name === undefined) {
-        throw new Error(
-          `Cannot resolve task "${classPathOrName}": no source named "${ns}". ` +
-            `Known sources: ${Object.keys(this.sources).join(', ') || '(none)'}`,
-        );
-      }
-      const rest = classPathOrName.slice(name.length + 1);
-      const found = this.classPathToCandidates(rest, this.sources[name]!.root).find((c) => fs.existsSync(c));
-      if (found) return this.loadDynamic(classPathOrName, found);
-      return this.resolve(rest);
-    }
+    const source = sourceScope(classPathOrName, Object.keys(this.sourceMap));
+    if (source) return this.resolveInSource(classPathOrName, source);
 
     return this.loadDynamic(classPathOrName);
+  }
+
+  private async resolveInSource(name: string, source: string): Promise<TaskConstructor> {
+    const cached = this.dynamicCache.get(name);
+    if (cached) return cached;
+    const src = this.sourceMap[source]!;
+    const label = describeSourceAddress(source, src);
+    const target = name.slice(source.length + 1);
+
+    const ext = scriptExtension(target);
+    if (ext === '.sh') {
+      throw new Error(`${label}: "${target}" is a shell script; shell script targets are not supported yet`);
+    }
+    if (ext) {
+      const file = this.fileIn(src, target, label);
+      if (!fs.existsSync(file)) {
+        throw new Error(`${label}: cannot resolve task "${name}": no file ${file}`);
+      }
+      return this.loadDynamic(name, file, path.basename(target, ext));
+    }
+
+    const registered = this.nameMap.get(target);
+    if (registered) return registered;
+
+    const classPath = target.replace(/\./g, '/');
+    const candidates = (this.candidatesFor ?? defaultCandidates)(classPath, src.root).map((c) =>
+      path.resolve(src.root, c),
+    );
+    const found = candidates.find((c) => fs.existsSync(c));
+    if (found) {
+      return this.loadDynamic(name, this.fileIn(src, path.relative(src.root, found), label));
+    }
+
+    const other = path.extname(target);
+    if (other && fs.existsSync(path.resolve(src.root, target))) {
+      throw new Error(
+        `${label}: "${target}" is a ${other} file; only .ts, .js, .mjs and .sh files run as tasks. ` +
+          `Run it with \`task: shell\` and an explicit command, e.g. ` +
+          `\`command: <program> \${path.${source}:${target}}\``,
+      );
+    }
+    throw new Error(
+      `${label}: cannot resolve task "${name}": no task "${target}" is registered in code, ` +
+        `and no class file was found in the source. Searched:\n` +
+        candidates.map((c) => `  - ${c}`).join('\n'),
+    );
+  }
+
+  /** `relPath` under a source root, boundary-checked when the source can check it. */
+  private fileIn(src: SourceAddress, relPath: string, label: string): string {
+    if (!src.file) return path.resolve(src.root, relPath);
+    try {
+      return src.file(relPath);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(msg.startsWith('Source "') ? msg : `${label}: ${msg}`);
+    }
   }
 
   /**
@@ -197,8 +331,9 @@ export class TaskRegistry {
     name: string,
     taskDefinitions?: Record<string, TaskDefinition>,
   ): Promise<TaskDescription> {
-    const def = taskDefinitions?.[name];
-    const { classPath, options } = resolveTaskDefinition(name, taskDefinitions);
+    const identity = this.resolveName(name);
+    const def = taskDefinitions?.[identity];
+    const { classPath, options } = resolveTaskDefinition(identity, taskDefinitions);
     const meta = taskClassMetadata(await this.resolve(classPath));
     const optionsSchema = mergeOptionSpecs(meta.optionsSchema, def?.options_schema);
     const outputs =
@@ -219,6 +354,8 @@ export class TaskRegistry {
     if (deprecated) out.deprecated = deprecated;
     const replacedBy = def?.replaced_by ?? meta.replacedBy;
     if (replacedBy !== undefined) out.replaced_by = replacedBy;
+    const fallback = this.fallbackFor(classPath);
+    if (fallback !== undefined) out.fallback = fallback;
     return out;
   }
 
@@ -227,20 +364,23 @@ export class TaskRegistry {
     return [...new Set([...this.nameMap.keys(), ...this.classPathMap.keys()])];
   }
 
-  /** The longest source name that prefixes `name` (`a:b` for `a:b:tasks.X`). */
-  private sourceFor(name: string): string | undefined {
-    let best: string | undefined;
-    for (const s of Object.keys(this.sources)) {
-      if (name.startsWith(`${s}:`) && s.length > (best?.length ?? 0)) best = s;
-    }
-    return best;
+  /**
+   * Names registered with `register`, `registerAll` or `wrap`: the tasks a
+   * source name may fall back to (see `findSourceFallbacks`).
+   */
+  registeredNames(): string[] {
+    return [...this.nameMap.keys()];
   }
 
   // ---------------------------------------------------------------------------
   // Dynamic loading — class_path treated as a dotted file path
   // ---------------------------------------------------------------------------
 
-  private async loadDynamic(classPath: string, knownPath?: string): Promise<TaskConstructor> {
+  private async loadDynamic(
+    classPath: string,
+    knownPath?: string,
+    exportName?: string,
+  ): Promise<TaskConstructor> {
     const cached = this.dynamicCache.get(classPath);
     if (cached) return cached;
 
@@ -263,7 +403,7 @@ export class TaskRegistry {
 
     const mod = await import(pathToFileURL(resolvedPath).href);
 
-    const baseName = path.basename(classPath.replace(/\./g, '/').replace(/^.*:/, ''));
+    const baseName = exportName ?? path.basename(classPath.replace(/^.*:/, '').replace(/\./g, '/'));
     const TaskClass = mod.default ?? mod[baseName];
 
     if (!TaskClass) {
@@ -281,15 +421,17 @@ export class TaskRegistry {
     return TaskClass as TaskConstructor;
   }
 
-  private classPathToCandidates(classPath: string, baseDir?: string): string[] {
-    const segments = classPath.replace(/\./g, '/');
-    const base = baseDir ?? this.baseDir ?? process.cwd();
-
-    return [
-      path.resolve(base, `${segments}.ts`),
-      path.resolve(base, `${segments}.js`),
-      path.resolve(base, `${segments}/index.ts`),
-      path.resolve(base, `${segments}/index.js`),
-    ];
+  private classPathToCandidates(classPath: string): string[] {
+    return defaultCandidates(classPath.replace(/\./g, '/'), this.baseDir ?? process.cwd());
   }
+}
+
+/** `<p>.ts`, `<p>.js`, `<p>/index.ts`, `<p>/index.js` under `root`. */
+function defaultCandidates(classPath: string, root: string): string[] {
+  return [
+    path.resolve(root, `${classPath}.ts`),
+    path.resolve(root, `${classPath}.js`),
+    path.resolve(root, `${classPath}/index.ts`),
+    path.resolve(root, `${classPath}/index.js`),
+  ];
 }

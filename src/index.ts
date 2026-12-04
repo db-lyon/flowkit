@@ -68,7 +68,14 @@ export type {
 export { ShellTask } from './task/shell-task.js';
 export type { ShellTaskOptions } from './task/shell-task.js';
 export { TaskRegistry } from './task/registry.js';
-export type { TaskConstructor, TaskDescription, TaskRegistryOptions } from './task/registry.js';
+export type {
+  TaskConstructor,
+  TaskDescription,
+  TaskRegistryOptions,
+  ClassPathCandidates,
+} from './task/registry.js';
+export { resolveName, sourceScope, findSourceFallbacks } from './task/names.js';
+export type { SourceAddress, SourceFallback, FallbackInput } from './task/names.js';
 export {
   TaskOptionsError,
   validateTaskOptions,

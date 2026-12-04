@@ -31,6 +31,13 @@ export interface ReferenceContext {
   error?: { message: string; name: string; stack?: string; step?: string };
   /** Host-supplied reference namespaces, e.g. { project, org, env }. */
   namespaces?: Record<string, unknown>;
+  /**
+   * The source chain the work runs in (`studio`, `studio:lib`); absent in the
+   * host's scope. Names that come from code (`ctx.step` targets,
+   * `BaseTask.resolve()` and `call()`, `RollbackRecord.taskName`) are
+   * qualified with it; see `TaskRegistry.resolveName`.
+   */
+  scope?: string;
 }
 
 /** Returned by resolveRef when the namespace is unregistered — leave the text literal. */

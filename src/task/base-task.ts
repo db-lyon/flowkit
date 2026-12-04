@@ -79,6 +79,13 @@ export interface TaskContext {
    * normally call it through `BaseTask.step`.
    */
   step?: ChildStepRunner;
+  /**
+   * Internal, wired by `FlowRunner`: the context fields bound to a reference
+   * scope (`taskReferenceContext`, `step`, `runAgent`), rebuilt for `references`.
+   * `BaseTask.resolve` uses it when the task it calls runs in another source
+   * scope, so the callee's own `ctx.step` and sub-agents resolve in its scope.
+   */
+  __inScope?: (references: ReferenceContext) => Partial<TaskContext>;
   /** Current agent-recursion depth, threaded by `FlowRunner.runAgent`. */
   __agentDepth?: number;
   /**
@@ -156,8 +163,19 @@ export function resolveTaskContext(ctx: TaskContextInput): ResolvedTaskContext {
  * undone before the steps around it. Attach it only for what actually applied.
  */
 export interface RollbackRecord {
+  /**
+   * The inverse task, named as code names it: inside a source scope it is
+   * qualified with that scope when the rollback runs (`undeploy` from a task
+   * running in `A` invokes `A:undeploy`).
+   */
   taskName: string;
   payload: Record<string, unknown>;
+  /**
+   * The source scope the record was created in. Set by `FlowRunner` on records
+   * from tasks running in a source; absent in the host's scope. To invoke a
+   * record yourself, resolve `registry.resolveName(taskName, scope)`.
+   */
+  scope?: string;
 }
 
 export interface TaskResult {
@@ -246,6 +264,10 @@ export abstract class BaseTask<TOpts = Record<string, unknown>> {
    * The child receives a fresh context with the ordinary `task` phase while
    * retaining the caller's host services and reference scope.
    *
+   * Inside a source, `taskName` is qualified with the scope this task runs in
+   * (`deploy` called from a task running in `A` is `A:deploy`); see
+   * `TaskRegistry.resolveName`.
+   *
    * Returns an unexecuted task instance — call `.run()` on it yourself when you
    * need to inspect or configure the task before running.
    */
@@ -253,6 +275,41 @@ export abstract class BaseTask<TOpts = Record<string, unknown>> {
     taskName: string,
     options?: Record<string, unknown>,
   ): Promise<T> {
+    const registry = this.requireRegistry(taskName);
+    const name = registry.resolveName(taskName, this.ctx.taskReferenceContext?.scope);
+    return this.resolveIdentity<T>(name, options);
+  }
+
+  /**
+   * `resolve` for a name that is already final: an identity or alias, as every
+   * name in config is after `loadSources`. The caller's scope is not applied.
+   * `AgentTask` uses it for its configured tools.
+   */
+  protected async resolveIdentity<T extends BaseTask = BaseTask>(
+    name: string,
+    options?: Record<string, unknown>,
+  ): Promise<T> {
+    const registry = this.requireRegistry(name);
+    const identity = registry.resolveName(name);
+    // The callee runs in its own name's scope.
+    const parentRefs = this.ctx.taskReferenceContext;
+    const scope = registry.scopeOf(identity);
+    let refs = parentRefs;
+    let scoped: Partial<TaskContext> = {};
+    if ((parentRefs?.scope ?? '') !== scope) {
+      refs = { ...(parentRefs ?? { steps: [] }) };
+      if (scope) refs.scope = scope;
+      else delete refs.scope;
+      scoped = this.ctx.__inScope?.(refs) ?? { taskReferenceContext: refs };
+    }
+    const resolved = resolveTaskCall(identity, this.ctx.taskDefinitions, options, refs);
+    // A task-to-task call is ordinary work: it does not inherit the caller's
+    // hook or rollback phase.
+    const childCtx: TaskContext = { ...this.ctx, ...scoped, executionPhase: DEFAULT_EXECUTION_PHASE };
+    return registry.create(resolved.classPath, childCtx, resolved.options) as Promise<T>;
+  }
+
+  private requireRegistry(taskName: string): TaskRegistry {
     const registry = this.ctx.registry;
     if (!registry) {
       throw new Error(
@@ -260,21 +317,13 @@ export abstract class BaseTask<TOpts = Record<string, unknown>> {
           'Tasks can only resolve other tasks when run via FlowRunner.',
       );
     }
-    const resolved = resolveTaskCall(
-      taskName,
-      this.ctx.taskDefinitions,
-      options,
-      this.ctx.taskReferenceContext,
-    );
-    // A task-to-task call is ordinary work: it does not inherit the caller's
-    // hook or rollback phase.
-    const childCtx: TaskContext = { ...this.ctx, executionPhase: DEFAULT_EXECUTION_PHASE };
-    return registry.create(resolved.classPath, childCtx, resolved.options) as Promise<T>;
+    return registry;
   }
 
   /**
    * Resolve and execute another task by name in a single call.
    * The resolved task shares the caller's host services through a fresh context.
+   * The name resolves as in `resolve`.
    */
   protected async call(
     taskName: string,

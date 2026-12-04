@@ -352,7 +352,8 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
     try {
       let result: TaskResult;
       if (spec.task) {
-        result = await this.call(spec.task, args);
+        // Tool references come from config, where names are final.
+        result = await (await this.resolveIdentity(spec.task, args)).run();
       } else if (spec.flow) {
         if (!this.ctx.runFlow) {
           return fail(`Error: flow tools require a FlowRunner context (ctx.runFlow missing).`);
