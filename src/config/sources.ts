@@ -23,16 +23,17 @@ export interface ResolvedSource {
   namespace: string;
   /** Absolute path to the source's root folder. */
   dir: string;
-  /** Whether the registry may import task classes from `dir`. */
+  /** Whether the registry may import task classes from `dir`. Draft: true for `path` sources only. */
   allowRemoteCode: boolean;
   /** The configured definition, as written. */
   definition: SourceDefinition;
 }
 
-export interface LoadSourcesOptions {
+/** Draft options; replaced by `LoadSourcesOptions` (sources-types.ts) in Task 3. */
+interface DraftLoadSourcesOptions {
   /** Folder of the host config; `path` sources resolve against it. */
   configDir: string;
-  /** Config filename a source is read from unless it names its own `filename`. */
+  /** Manifest filename a source is read from. */
   filename: string;
   /** Where fetched git sources are kept. Default: `<configDir>/.flowkit/sources`. */
   cacheDir?: string;
@@ -43,7 +44,7 @@ export interface LoadSourcesOptions {
   refresh?: boolean;
 }
 
-export interface LoadedSources<T> {
+interface DraftLoadedSources<T> {
   /** The host config with every source's tasks and flows merged in as `<ns>:<name>`. */
   config: T;
   /** Each source by namespace. Pass to `new TaskRegistry({ sources })`. */
@@ -71,8 +72,8 @@ interface ConfigWithSources {
  */
 export async function loadSources<T extends ConfigWithSources>(
   config: T,
-  options: LoadSourcesOptions,
-): Promise<LoadedSources<T>> {
+  options: DraftLoadSourcesOptions,
+): Promise<DraftLoadedSources<T>> {
   const defs = config.sources ?? {};
   const sources: Record<string, ResolvedSource> = {};
   let tasks: Record<string, unknown> = {};
@@ -80,7 +81,7 @@ export async function loadSources<T extends ConfigWithSources>(
 
   for (const [ns, def] of Object.entries(defs)) {
     const dir = await materializeSource(ns, def, options);
-    const file = path.join(dir, def.filename ?? options.filename);
+    const file = path.join(dir, def.manifest ?? options.filename);
     if (!fs.existsSync(file)) {
       throw new Error(`Source "${ns}" has no config file: ${file}`);
     }
@@ -90,7 +91,7 @@ export async function loadSources<T extends ConfigWithSources>(
     sources[ns] = {
       namespace: ns,
       dir,
-      allowRemoteCode: def.allow_remote_code ?? def.path !== undefined,
+      allowRemoteCode: def.path !== undefined,
       definition: def,
     };
   }
@@ -192,7 +193,7 @@ function namespaceStepRefs<V>(ns: string, value: V): V {
 async function materializeSource(
   ns: string,
   def: SourceDefinition,
-  options: LoadSourcesOptions,
+  options: DraftLoadSourcesOptions,
 ): Promise<string> {
   if (def.path !== undefined) {
     const dir = path.resolve(options.configDir, def.path);

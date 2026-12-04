@@ -9,7 +9,8 @@ import { TaskRegistry } from '../../src/task/registry.js';
 import { FlowRunner } from '../../src/flow/runner.js';
 import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 
-const baseTaskUrl = pathToFileURL(path.resolve('src/task/base-task.ts')).href;
+const SHA = 'a'.repeat(40);
+const baseTaskUrl =pathToFileURL(path.resolve('src/task/base-task.ts')).href;
 
 const SOURCE_YML = `
 tasks:
@@ -87,8 +88,52 @@ describe('sources schema', () => {
 
   it('allows at most one pin, and none on a path source', () => {
     expect(SourceDefinitionSchema.safeParse({ git: 'u', tag: 'v1', branch: 'main' }).success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ github: 'o/r', tag: 'v1', release: 'latest' }).success).toBe(false);
     expect(SourceDefinitionSchema.safeParse({ path: 'a', tag: 'v1' }).success).toBe(false);
-    expect(SourceDefinitionSchema.safeParse({ git: 'u', commit: 'abc' }).success).toBe(true);
+    expect(SourceDefinitionSchema.safeParse({ path: 'a', ref: 'x' }).success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ path: 'a', branch: 'x' }).success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ path: 'a', commit: SHA }).success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ path: 'a' }).success).toBe(true);
+    for (const pin of [{ ref: 'r' }, { branch: 'b' }, { tag: 't' }, { commit: SHA }]) {
+      expect(SourceDefinitionSchema.safeParse({ git: 'u', ...pin }).success).toBe(true);
+    }
+  });
+
+  it('takes release only with github, and only the three values', () => {
+    for (const release of ['latest', 'latest_beta', 'previous']) {
+      expect(SourceDefinitionSchema.safeParse({ github: 'o/r', release }).success).toBe(true);
+    }
+    expect(SourceDefinitionSchema.safeParse({ github: 'o/r', release: 'newest' }).success).toBe(false);
+    const git = SourceDefinitionSchema.safeParse({ git: 'u', release: 'latest' });
+    expect(git.success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ path: 'a', release: 'latest' }).success).toBe(false);
+  });
+
+  it('requires commit to be a full 40-hex SHA', () => {
+    expect(SourceDefinitionSchema.safeParse({ git: 'u', commit: SHA }).success).toBe(true);
+    expect(SourceDefinitionSchema.safeParse({ git: 'u', commit: 'abc' }).success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ git: 'u', commit: SHA.slice(1) }).success).toBe(false);
+    expect(SourceDefinitionSchema.safeParse({ git: 'u', commit: 'g'.repeat(40) }).success).toBe(false);
+  });
+
+  it('accepts an optional manifest', () => {
+    const r = SourceDefinitionSchema.safeParse({ github: 'o/r', manifest: 'tools/ci/flow.yml' });
+    expect(r.success && r.data.manifest).toBe('tools/ci/flow.yml');
+  });
+
+  it('no longer has filename or allow_remote_code', () => {
+    const r = SourceDefinitionSchema.safeParse({ path: 'a', filename: 'x.yml', allow_remote_code: true });
+    expect(r.success && 'filename' in r.data).toBe(false);
+    expect(r.success && 'allow_remote_code' in r.data).toBe(false);
+  });
+
+  it('validates source names and reserves host', () => {
+    const parse = (name: string) => EngineConfigSchema.safeParse({ sources: { [name]: { path: 'a' } } });
+    for (const ok of ['studio', 'my-lib', 'a_b', 'A1']) expect(parse(ok).success).toBe(true);
+    for (const bad of ['a:b', 'a.b', 'a b', '']) expect(parse(bad).success).toBe(false);
+    const host = parse('host');
+    expect(host.success).toBe(false);
+    expect(host.success ? '' : host.error.message).toMatch(/reserved/);
   });
 
   it('defaults to no sources', () => {

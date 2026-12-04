@@ -17,6 +17,8 @@ export {
   AgentBudgetSchema,
   AgentDefinitionSchema,
   SourceDefinitionSchema,
+  SourceNameSchema,
+  SOURCE_RELEASES,
   EngineConfigSchema,
 } from './config/schema.js';
 export type {
@@ -37,7 +39,19 @@ export type {
 } from './config/schema.js';
 export { loadConfig, loadRawYaml, findConfigFile } from './config/loader.js';
 export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './config/sources.js';
-export type { LoadSourcesOptions, LoadedSources, ResolvedSource } from './config/sources.js';
+export type { ResolvedSource } from './config/sources.js';
+export type {
+  SourceProfile,
+  SourceOrigin,
+  HostSourceDefinition,
+  SectionHandler,
+  SectionResult,
+  ParsedManifest,
+  LockMode,
+  LoadSourcesOptions,
+  LoadedSource,
+  LoadedSources,
+} from './config/sources-types.js';
 export type { LoadConfigOptions, LoadedConfig } from './config/loader.js';
 export { findUnknownKeys, assertKnownKeys, UnknownConfigKeyError } from './config/strict.js';
 export type { UnknownConfigKey, FindUnknownKeysOptions } from './config/strict.js';

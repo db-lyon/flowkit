@@ -1,3 +1,10 @@
+import type {
+  HostSourceDefinition,
+  LoadedSource,
+  LoadedSources,
+  LoadSourcesOptions,
+  SourceProfile,
+} from '@db-lyon/flowkit';
 import type { ShellTaskOptions as RootShellTaskOptions } from '@db-lyon/flowkit';
 import type { ShellTaskOptions as TaskShellTaskOptions } from '@db-lyon/flowkit/task';
 import type {
@@ -306,6 +313,22 @@ const strictKeys = rootFindUnknownKeys(RootStepCheckSchema, {}, { passthroughKey
 const strictKeys2 = configFindUnknownKeys(ConfigStepCheckSchema, {});
 const optionIssues = rootValidateTaskOptions(RootOptionSpecsSchema.parse({}), {});
 const records = [rootCollectRollbackRecords, taskCollectRollbackRecords];
+const sourceProfile: SourceProfile = {
+  manifest: 'ue-mcp.yml',
+  lockfile: 'ue-mcp-sources.lock',
+  classPathCandidates: (p, root) => [`${root}/dist/${p}.js`],
+  onSourceReady: (s: LoadedSource) => void s.file('skills'),
+  contextFor: () => ({}),
+};
+const sourceOptions: LoadSourcesOptions = {
+  configDir: '.',
+  profile: sourceProfile,
+  hostSources: { tripo: { path: 'x', manifest: 'm.yml' } satisfies HostSourceDefinition },
+  lock: 'frozen',
+};
+const loadedSources: LoadedSources | undefined = undefined;
+void sourceOptions;
+void loadedSources;
 void PublicComposite;
 void publicPrimitives;
 void evaluatorCtx;

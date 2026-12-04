@@ -264,40 +264,57 @@ export const AgentDefinitionSchema = z.object({
 // Same shape and meaning as CumulusCI's `sources:` key.
 // ---------------------------------------------------------------------------
 
+/** `release:` values a `github` source accepts. */
+export const SOURCE_RELEASES = ['latest', 'latest_beta', 'previous'] as const;
+
 /**
  * One external project. Exactly one of `path`, `github` or `git` says where it
- * lives; at most one of `ref`, `branch`, `tag` or `commit` pins a git source.
+ * lives; at most one of `ref`, `branch`, `tag`, `commit` or `release` pins a
+ * git source.
  */
 export const SourceDefinitionSchema = z
   .object({
-    /** A local directory, relative to the config file's folder. */
+    /** A folder, relative to the host config's folder. */
     path: z.string().min(1).optional(),
     /** A GitHub repository: `owner/repo` or a full URL. */
     github: z.string().min(1).optional(),
-    /** Any git URL `git clone` accepts. */
+    /** Any git URL `git fetch` accepts. */
     git: z.string().min(1).optional(),
     /** Any ref `git fetch` accepts. */
     ref: z.string().min(1).optional(),
     branch: z.string().min(1).optional(),
     tag: z.string().min(1).optional(),
-    commit: z.string().min(1).optional(),
-    /** Config file inside the source. Defaults to the host's own filename. */
-    filename: z.string().min(1).optional(),
-    /**
-     * Let the registry import task classes from this source's files. Defaults
-     * to `true` for a `path` source and `false` for a fetched one, so a
-     * fetched source can only point at classes the host already registered.
-     */
-    allow_remote_code: z.boolean().optional(),
+    /** A full 40-character SHA. */
+    commit: z
+      .string()
+      .regex(/^[0-9a-fA-F]{40}$/, 'commit must be a full 40-character SHA')
+      .optional(),
+    /** `github` only: `latest`, `latest_beta` or `previous`. */
+    release: z.enum(SOURCE_RELEASES).optional(),
+    /** Path to the source's manifest, relative to its folder. */
+    manifest: z.string().min(1).optional(),
   })
-  .refine((s) => [s.path, s.github, s.git].filter(Boolean).length === 1, {
-    message: 'source must have exactly one of path, github or git',
-  })
-  .refine((s) => [s.ref, s.branch, s.tag, s.commit].filter(Boolean).length <= 1, {
-    message: 'source may pin at most one of ref, branch, tag or commit',
-  })
-  .refine((s) => !s.path || ![s.ref, s.branch, s.tag, s.commit].some(Boolean), {
-    message: 'a path source cannot pin a ref, branch, tag or commit',
+  .superRefine((s, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+    if ([s.path, s.github, s.git].filter((v) => v !== undefined).length !== 1) {
+      issue('source must have exactly one of path, github or git');
+    }
+    const pins = [s.ref, s.branch, s.tag, s.commit, s.release].filter((v) => v !== undefined);
+    if (pins.length > 1) issue('source may pin at most one of ref, branch, tag, commit or release');
+    if (s.path !== undefined && pins.length > 0) {
+      issue('a path source cannot pin a ref, branch, tag, commit or release');
+    }
+    if (s.release !== undefined && s.github === undefined) {
+      issue('release is only valid with github');
+    }
+  });
+
+/** A source name: unambiguous in `A:B:name` addresses; `host` is reserved. */
+export const SourceNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/, 'source names may only contain letters, digits, "_" and "-"')
+  .refine((n) => n !== 'host', {
+    message: '"host" is reserved: ${path.host} refers to the host config folder',
   });
 
 /** Minimal config shape the engine requires. Consumers extend with their own sections. */
@@ -306,7 +323,7 @@ export const EngineConfigSchema = z.object({
   flows: z.record(z.string(), FlowDefinitionSchema).default({}),
   agents: z.record(z.string(), AgentDefinitionSchema).default({}),
   /** External projects whose tasks and flows run as `<ns>:<name>`. See `loadSources`. */
-  sources: z.record(z.string().regex(/^[\w-]+$/), SourceDefinitionSchema).default({}),
+  sources: z.record(SourceNameSchema, SourceDefinitionSchema).default({}),
 });
 
 export type TaskOptions = z.infer<typeof TaskOptionsSchema>;
