@@ -4,7 +4,7 @@ import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { loadSources } from '../../src/config/sources.js';
 import { EngineConfigSchema } from '../../src/config/schema.js';
-import { TaskRegistry } from '../../src/task/registry.js';
+import { TaskRegistry, type TaskConstructor } from '../../src/task/registry.js';
 import { FlowRunner } from '../../src/flow/runner.js';
 import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 import { resolveReferences } from '../../src/references.js';
@@ -33,9 +33,28 @@ class Probe extends BaseTask {
     return 'probe';
   }
   async execute(): Promise<TaskResult> {
+    ran.push(this.options);
     return { success: true, data: { options: this.options } };
   }
 }
+
+/** Options of every Probe run, in order. Hook steps report no result, so tests read this. */
+const ran: Record<string, unknown>[] = [];
+
+/** Host composite: runs a child task and a child flow with code-written paths. */
+class Stepper extends BaseTask {
+  get taskName() {
+    return 'stepper';
+  }
+  async execute(): Promise<TaskResult> {
+    const a = await this.step('probe', { f: '${path.x}' });
+    const b = await this.step({ flow: String(this.options.flowName) }, { f: '${path.x}' });
+    return { success: a.success && b.success };
+  }
+}
+
+/** Every step that finished, in order, with the options its task saw. */
+type Finished = { name: string; options: Record<string, unknown> | undefined };
 
 const HOST = {
   sources: { lib: { path: 'lib' }, app: { path: 'app', manifest: 'inner/flowkit.yml' } },
@@ -69,9 +88,16 @@ const HOST = {
       steps: { 1: { task: 'lib:pt', options: { f: '${path.x}', g: '${path.lib:x}' } } },
     },
     'h-hook': {
-      steps: { 1: { task: 'probe', options: { f: '${path.x}' } } },
+      steps: { 1: { task: 'probe', options: { f: 'main' } } },
       on_success: [{ task: 'lib:pt', options: { f: '${path.x}' } }],
     },
+    // Flow-level override: keyed by the child flow's task names.
+    'h-override': {
+      steps: { 1: { flow: 'lib:pf', options: { 'lib:probe': { f: '${path.x}' } } } },
+    },
+    hpf: { steps: { 1: { task: 'probe' } } },
+    'h-stepper': { steps: { 1: { task: 'stepper', options: { flowName: 'hpf' } } } },
+    'h-lib-stepper': { steps: { 1: { task: 'lib:stepper' } } },
   },
 };
 
@@ -84,6 +110,8 @@ tasks:
     class_path: probe
   caller:
     class_path: tasks.Caller
+  stepper:
+    class_path: tasks.LibStepper
 flows:
   pf:
     steps:
@@ -139,18 +167,44 @@ export default class Caller extends BaseTask {
 }
 `,
   );
+  write(
+    path.join(tmp, 'lib', 'tasks', 'LibStepper.ts'),
+    `import { BaseTask } from '${baseTaskUrl}';
+export default class LibStepper extends BaseTask {
+  get taskName() { return 'stepper'; }
+  async execute() {
+    const a = await this.step('probe', { f: '\${path.x}' });
+    const b = await this.step({ flow: 'pf' }, { f: '\${path.x}' });
+    return { success: a.success && b.success };
+  }
+}
+`,
+  );
   write(path.join(tmp, 'lib', 'util', M), 'tasks:\n  noop:\n    class_path: probe\n');
   write(path.join(tmp, 'app', 'inner', M), APP);
   const host = EngineConfigSchema.parse(HOST);
-  const registry = new TaskRegistry({ baseDir: tmp }).register('probe', Probe);
+  const registry = new TaskRegistry({ baseDir: tmp })
+    .register('probe', Probe)
+    .register('stepper', Stepper as unknown as TaskConstructor);
+  const finished: Finished[] = [];
   const loaded = await loadSources(host, {
     configDir: tmp,
     filename: M,
     registeredTasks: registry.listRegistered(),
   });
   registry.useSources(opts.hostDir === false ? { ...loaded, hostDir: undefined } : loaded);
-  const runner = new FlowRunner({ tasks: loaded.config.tasks, flows: loaded.config.flows, registry, context: {} });
-  return { runner, registry, loaded };
+  const runner = new FlowRunner({
+    tasks: loaded.config.tasks,
+    flows: loaded.config.flows,
+    registry,
+    context: {},
+    hooks: {
+      async afterStep(step, rec) {
+        finished.push({ name: step.name, options: rec.result?.data?.options as Record<string, unknown> | undefined });
+      },
+    },
+  });
+  return { runner, registry, loaded, finished };
 }
 
 const abs = (...p: string[]) => path.resolve(tmp, ...p);
@@ -315,11 +369,36 @@ describe('whose scope a bare ${path.x} belongs to', () => {
     expect(o.g).toBe(abs('lib', 'x'));
   });
 
-  it('host hook steps and a host task default keep the host meaning', async () => {
+  it('a host hook step on a source task keeps the host meaning', async () => {
     const { runner } = await setup();
+    ran.length = 0;
     const res = await runner.run({ flowName: 'h-hook' });
     expect(res.success).toBe(true);
-    expect(res.steps[0]!.result!.data!.options).toMatchObject({ f: abs('x') });
+    // The main step ran first (f: 'main'); the on_success hook is lib:pt.
+    expect(ran.map((o) => o.f)).toEqual(['main', abs('x')]);
+  });
+
+  it('a host flow-level override on a source flow keeps the host meaning', async () => {
+    const { runner, finished } = await setup();
+    const res = await runner.run({ flowName: 'h-override' });
+    expect(res.success).toBe(true);
+    expect(finished.find((s) => s.name === 'lib:probe')?.options).toMatchObject({ f: abs('x') });
+  });
+
+  it("ctx.step options resolve in the caller's scope, for a child task and a child flow", async () => {
+    const { runner, finished } = await setup();
+    const lib = await runner.run({ flowName: 'h-lib-stepper' });
+    expect(lib.success).toBe(true);
+    const inLib = finished.filter((s) => s.name === 'lib:probe');
+    expect(inLib).toHaveLength(2);
+    for (const s of inLib) expect(s.options).toMatchObject({ f: abs('lib', 'x') });
+
+    finished.length = 0;
+    const host = await runner.run({ flowName: 'h-stepper' });
+    expect(host.success).toBe(true);
+    const inHost = finished.filter((s) => s.name === 'probe');
+    expect(inHost).toHaveLength(2);
+    for (const s of inHost) expect(s.options).toMatchObject({ f: abs('x') });
   });
 
   it('run params against a source flow resolve under the host folder', async () => {

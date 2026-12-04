@@ -33,7 +33,7 @@ import type {
 } from '../task/composite.js';
 import { AgentTask, type AgentTaskOptions } from '../task/agent-task.js';
 import type { TokenLedger } from '../task/token-ledger.js';
-import { resolveReferences, type ReferenceContext } from '../references.js';
+import { resolveReferences, resolvePathReferences, type ReferenceContext } from '../references.js';
 import { hostPaths } from '../config/sources.js';
 import { resolveTaskDefinition, resolveTaskCall, type ResolvedTask } from '../task/task-resolution.js';
 import { findSourceFallbacks, type SourceFallback } from '../task/names.js';
@@ -670,6 +670,9 @@ export class FlowRunner {
     options: Record<string, unknown>,
     spec: ChildStepSpec | undefined,
   ): Promise<TaskResult> {
+    // Paths in options the calling code wrote are relative to its scope, for a
+    // child task and for a child flow's params alike.
+    options = resolvePathReferences(options, sink.references);
     const stepNumber = sink.children.length + 1;
     const isFlow = typeof target === 'object' && 'flow' in target;
     // A child's name comes from code, so it resolves in the caller's scope.
