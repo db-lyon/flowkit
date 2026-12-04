@@ -502,12 +502,15 @@ class SourceLoader {
     const merged: Record<string, unknown> = { ...this.entries[section] };
     for (const [key, hostDef] of Object.entries(hostEntries)) {
       const [ns] = splitSourceName(key);
+      // Everything the host writes, plain entries and overrides alike, keeps
+      // its bare `${path.x}` meaning (the host's folder) wherever it runs.
+      const written = hostPaths(hostDef);
       if (ns === undefined || !declared.has(ns)) {
-        merged[key] = hostDef;
+        merged[key] = written;
         continue;
       }
       this.checkOverride(section, key, 'the host config');
-      merged[key] = deepMerge(merged[key], hostPaths(hostDef, declared));
+      merged[key] = deepMerge(merged[key], written);
     }
     return merged;
   }
@@ -708,20 +711,25 @@ function rewriteAgent(prefix: string, def: AgentDefinition): AgentDefinition {
 /**
  * In a host override, a bare `${path.x}` means the host's folder. Write it as
  * `${path.host:x}` so it keeps that meaning when the entry runs in the source.
+ * The same holds for everything else the host writes (plain entries, run params).
+ * @internal
  */
-function hostPaths<V>(value: V, declared: Set<string>): V {
+export function hostPaths<V>(value: V): V {
   if (typeof value === 'string') {
     return value.replace(PATH_REF, (m, ref: string) => {
       if (isHostPath(ref)) return m;
-      const [ns] = splitSourceName(ref);
-      if (ns !== undefined && declared.has(ns)) return m;
+      // A chain (`B:x`) is already addressed; only a bare `x` is the host's.
+      if (ref.includes(SOURCE_SEPARATOR)) return m;
       return `\${path.host${SOURCE_SEPARATOR}${ref}}`;
     }) as V;
   }
-  if (Array.isArray(value)) return value.map((v) => hostPaths(v, declared)) as V;
+  if (Array.isArray(value)) return value.map((v) => hostPaths(v)) as V;
   if (value && typeof value === 'object') {
+    // Runtime values (AbortSignal, Date, class instances) pass by identity.
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return value;
     const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value)) out[k] = hostPaths(v, declared);
+    for (const [k, v] of Object.entries(value)) out[k] = hostPaths(v);
     return out as V;
   }
   return value;

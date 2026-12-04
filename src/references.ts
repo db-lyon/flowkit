@@ -78,6 +78,37 @@ export function resolveReferences<T>(value: T, ctx: ReferenceContext): T {
   return value;
 }
 
+/**
+ * Resolve only `${path...}` references, leaving every other `${...}` as
+ * written. Code-written call options are runtime data (see `resolveTaskCall`),
+ * but a path in them is still relative to the scope of the code that wrote it,
+ * not the callee's. Left as written when `ctx` has no path resolver.
+ */
+export function resolvePathReferences<T>(value: T, ctx: ReferenceContext | undefined): T {
+  const paths = ctx?.paths;
+  if (!paths) return value;
+  // Code is not rewritten by the loader, so qualify a chain the way the loader
+  // would: `B:x` written in scope `A` is `A:B:x`; `host` is never prefixed.
+  const scope = ctx.scope;
+  const one = (ref: string): string =>
+    paths(scope && ref.includes(':') && !/^host(:|$)/.test(ref) ? `${scope}:${ref}` : ref, scope);
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      const whole = v.match(WHOLE_VALUE);
+      if (whole && whole[1] === 'path') return one(whole[2]!);
+      return v.replace(EMBEDDED, (m, ns: string, ref: string) => (ns === 'path' ? one(ref) : m));
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) return v;
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    }
+    return v;
+  };
+  return walk(value) as T;
+}
+
 function resolveString(str: string, ctx: ReferenceContext): unknown {
   const whole = str.match(WHOLE_VALUE);
   if (whole) {

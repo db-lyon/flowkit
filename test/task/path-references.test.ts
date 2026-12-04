@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { loadSources } from '../../src/config/sources.js';
 import { EngineConfigSchema } from '../../src/config/schema.js';
 import { TaskRegistry } from '../../src/task/registry.js';
@@ -9,6 +10,7 @@ import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 import { resolveReferences } from '../../src/references.js';
 
 const M = 'flowkit.yml';
+const baseTaskUrl = pathToFileURL(path.resolve('src/task/base-task.ts')).href;
 
 let tmp: string;
 beforeEach(() => {
@@ -63,6 +65,13 @@ const HOST = {
     'h-escape-host': { steps: { 1: { task: 'probe', options: { a: '${path.host:../outside.txt}' } } } },
     'h-unknown': { steps: { 1: { task: 'probe', options: { a: '${path.nope:x}' } } } },
     'h-pt': { steps: { 1: { task: 'lib:pt' } } },
+    'h-step': {
+      steps: { 1: { task: 'lib:pt', options: { f: '${path.x}', g: '${path.lib:x}' } } },
+    },
+    'h-hook': {
+      steps: { 1: { task: 'probe', options: { f: '${path.x}' } } },
+      on_success: [{ task: 'lib:pt', options: { f: '${path.x}' } }],
+    },
   },
 };
 
@@ -73,7 +82,13 @@ sources:
 tasks:
   pt:
     class_path: probe
+  caller:
+    class_path: tasks.Caller
 flows:
+  pf:
+    steps:
+      1:
+        task: probe
   s:
     steps:
       1:
@@ -115,6 +130,15 @@ flows:
 
 async function setup(opts: { hostDir?: boolean } = {}) {
   write(path.join(tmp, 'lib', M), LIB);
+  write(
+    path.join(tmp, 'lib', 'tasks', 'Caller.ts'),
+    `import { BaseTask } from '${baseTaskUrl}';
+export default class Caller extends BaseTask {
+  get taskName() { return 'caller'; }
+  async execute() { return this.call('util:noop', { f: '\${path.x}', g: '\${path.util:y}' }); }
+}
+`,
+  );
   write(path.join(tmp, 'lib', 'util', M), 'tasks:\n  noop:\n    class_path: probe\n');
   write(path.join(tmp, 'app', 'inner', M), APP);
   const host = EngineConfigSchema.parse(HOST);
@@ -237,7 +261,8 @@ describe('the host folder must be known', () => {
     const { runner } = await setup({ hostDir: false });
     const r = await runner.run({ flowName: 'h' });
     expect(r.success).toBe(false);
-    expect(r.error?.message).toMatch(/\$\{path\.x\}.*hostDir/s);
+    // The loader wrote the host's bare ${path.x} as ${path.host:x}.
+    expect(r.error?.message).toMatch(/\$\{path\.host:x\}.*hostDir/s);
   });
 
   it('FlowRunnerConfig.hostDir supplies it', async () => {
@@ -279,5 +304,45 @@ describe('path is a reserved namespace', () => {
           references: { path: { x: 1 } },
         }),
     ).toThrow(/reserved reference namespace/);
+  });
+});
+
+describe('whose scope a bare ${path.x} belongs to', () => {
+  it('host-written step options on a source task resolve under the host folder', async () => {
+    const { runner } = await setup();
+    const o = await optionsOf(runner, 'h-step');
+    expect(o.f).toBe(abs('x'));
+    expect(o.g).toBe(abs('lib', 'x'));
+  });
+
+  it('host hook steps and a host task default keep the host meaning', async () => {
+    const { runner } = await setup();
+    const res = await runner.run({ flowName: 'h-hook' });
+    expect(res.success).toBe(true);
+    expect(res.steps[0]!.result!.data!.options).toMatchObject({ f: abs('x') });
+  });
+
+  it('run params against a source flow resolve under the host folder', async () => {
+    const { runner } = await setup();
+    const res = await runner.run({ flowName: 'lib:pf', params: { f: '${path.x}', g: '${path.lib:x}' } });
+    expect(res.success).toBe(true);
+    const o = res.steps[0]!.result!.data!.options as Record<string, unknown>;
+    expect(o.f).toBe(abs('x'));
+    expect(o.g).toBe(abs('lib', 'x'));
+  });
+
+  it('runTask options from the host caller resolve under the host folder', async () => {
+    const { runner } = await setup();
+    const res = await runner.runTask('lib:pt', { f: '${path.x}' });
+    expect(res.data!.options).toMatchObject({ f: abs('x') });
+  });
+
+  it("options a source task's code passes to this.call resolve in the caller's scope", async () => {
+    const { runner } = await setup();
+    const res = await runner.runTask('lib:caller');
+    expect(res.error?.message).toBeUndefined();
+    expect(res.success).toBe(true);
+    // Caller runs in lib; the callee, lib:util:noop, runs in lib:util.
+    expect(res.data!.options).toMatchObject({ f: abs('lib', 'x'), g: abs('lib', 'util', 'y') });
   });
 });

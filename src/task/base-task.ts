@@ -4,7 +4,7 @@ import type { TaskRegistry } from './registry.js';
 import type { LLMProvider, LLMToolHandler } from './llm-provider.js';
 import type { TaskDefinition, OptionSpecs, OutputSpecs } from '../config/schema.js';
 import type { TokenLedger } from './token-ledger.js';
-import type { ReferenceContext } from '../references.js';
+import { resolvePathReferences, type ReferenceContext } from '../references.js';
 import { resolveTaskCall } from './task-resolution.js';
 import type { RunWarning } from './warnings.js';
 import type { FlowStepResult } from '../flow/runner.js';
@@ -315,7 +315,13 @@ export abstract class BaseTask<TOpts = Record<string, unknown>> {
       else delete refs.scope;
       scoped = this.ctx.__inScope?.(refs) ?? this.outOfRunnerScope(registry, parentRefs?.scope, refs);
     }
-    const resolved = resolveTaskCall(identity, this.ctx.taskDefinitions, options, refs);
+    // Paths in options this task's code wrote are relative to this task's scope.
+    const resolved = resolveTaskCall(
+      identity,
+      this.ctx.taskDefinitions,
+      options && resolvePathReferences(options, parentRefs),
+      refs,
+    );
     // A task-to-task call is ordinary work: it does not inherit the caller's
     // hook or rollback phase.
     const childCtx: TaskContext = { ...this.ctx, ...scoped, executionPhase: DEFAULT_EXECUTION_PHASE };

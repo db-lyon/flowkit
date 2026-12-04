@@ -34,6 +34,7 @@ import type {
 import { AgentTask, type AgentTaskOptions } from '../task/agent-task.js';
 import type { TokenLedger } from '../task/token-ledger.js';
 import { resolveReferences, type ReferenceContext } from '../references.js';
+import { hostPaths } from '../config/sources.js';
 import { resolveTaskDefinition, resolveTaskCall, type ResolvedTask } from '../task/task-resolution.js';
 import { findSourceFallbacks, type SourceFallback } from '../task/names.js';
 
@@ -830,7 +831,16 @@ export class FlowRunner {
   }
 
   async run(options: FlowRunOptions): Promise<FlowRunResult> {
-    return this.runWith(options, {});
+    return this.runWith(this.hostWritten(options), {});
+  }
+
+  /**
+   * Run params come from the host caller, so a bare `${path.x}` in them means
+   * the host's folder even when a step of a source flow receives it.
+   */
+  private hostWritten<P extends { params?: Record<string, unknown> }>(options: P): P {
+    if (!options.params) return options;
+    return { ...options, params: hostPaths(options.params) };
   }
 
   /**
@@ -850,7 +860,8 @@ export class FlowRunner {
     const refs = this.scopedFor(this.baseReferences, identity);
     let resolved: ResolvedTask;
     try {
-      resolved = resolveTaskCall(identity, this.tasks, resolveReferences(options, refs), refs);
+      // The host caller wrote `options`: they resolve in the host's scope.
+      resolved = resolveTaskCall(identity, this.tasks, resolveReferences(options, this.baseReferences), refs);
     } catch (err) {
       return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
     }
@@ -1469,6 +1480,7 @@ export class FlowRunner {
     params?: Record<string, unknown>,
     options: { skip?: string[] } = {},
   ): Promise<PreflightResult> {
+    params = this.hostWritten({ params }).params;
     const flow = this.flowNamed(flowName);
     if (!flow) throw new Error(`Flow "${flowName}" not found in configuration`);
     const skipSet = this.skipSetOf(options.skip);
