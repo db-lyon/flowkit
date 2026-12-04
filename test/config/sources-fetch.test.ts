@@ -147,6 +147,71 @@ describe('resolveSource (git)', () => {
   });
 });
 
+describe('ref resolution', () => {
+  it('records the peeled commit for an annotated tag given as ref', async () => {
+    const repo = makeRepo(path.join(tmp, 'repo'));
+    const c1 = commit(repo, 'a.txt', 'one');
+    git(repo, ...GIT_ID, 'tag', '-a', 'v1', '-m', 'v1');
+    commit(repo, 'a.txt', 'two');
+    const tagObject = git(repo, 'rev-parse', 'v1');
+    expect(tagObject).not.toBe(c1);
+    const r = await resolveSource({ git: url(repo), ref: 'v1' }, ['x'], ctx);
+    expect(r.commit).toBe(c1);
+  });
+
+  it('errors when a short ref matches more than one ref', async () => {
+    const repo = makeRepo(path.join(tmp, 'repo'));
+    commit(repo, 'a.txt', 'one');
+    git(repo, 'branch', 'v1');
+    git(repo, 'tag', 'v1');
+    const err = await resolveSource({ git: url(repo), ref: 'v1' }, ['studio'], ctx).catch((e) => e);
+    expect(err).toBeInstanceOf(SourceFetchError);
+    expect(err.message).toMatch(/ambiguous.*refs\/heads\/v1.*refs\/tags\/v1/);
+    expect(err.message).toContain('"studio"');
+    // The full name resolves.
+    expect((await resolveSource({ git: url(repo), ref: 'refs/tags/v1' }, ['x'], ctx)).commit).toMatch(/^[0-9a-f]{40}$/);
+  });
+
+  it('does not match a ref nested deeper than refs/<kind>/', async () => {
+    const repo = makeRepo(path.join(tmp, 'repo'));
+    commit(repo, 'a.txt', 'one');
+    git(repo, 'branch', 'team/v1');
+    const err = await resolveSource({ git: url(repo), ref: 'v1' }, ['x'], ctx).catch((e) => e);
+    expect(err.kind).toBe('not-found');
+  });
+
+  it('runs ls-remote in the cache folder, not the process cwd', async () => {
+    const repo = makeRepo(path.join(tmp, 'repo'));
+    commit(repo, 'a.txt', 'one');
+    const cwds: Array<string | undefined> = [];
+    const spy: SpawnFn = (cmd, args, o) => {
+      if (cmd === 'git') cwds.push(o.cwd);
+      return defaultSpawn(cmd, args, o);
+    };
+    await resolveSource({ git: url(repo) }, ['x'], { ...ctx, spawn: spy });
+    expect(cwds.length).toBeGreaterThan(0);
+    for (const c of cwds) expect(c && path.resolve(c).startsWith(path.resolve(cacheDir))).toBe(true);
+  });
+});
+
+describe('filesystem errors', () => {
+  it('wrap a cache folder that cannot be created in a source error', async () => {
+    const repo = makeRepo(path.join(tmp, 'repo'));
+    const c1 = commit(repo, 'a.txt', 'one');
+    const blocked = path.join(tmp, 'blocked');
+    fs.writeFileSync(blocked, 'a file, not a folder');
+    const bad: FetchContext = { ...ctx, cacheDir: path.join(blocked, 'cache') };
+
+    for (const def of [{ git: url(repo), commit: c1 }, { git: url(repo), branch: 'main' }]) {
+      const err = await resolveSource(def, ['studio', 'lib'], bad).catch((e) => e);
+      expect(err).toBeInstanceOf(SourceFetchError);
+      expect(err.message).toContain('"studio:lib"');
+      expect(err.message).toContain('repo');
+      expect(err.message).toContain('filesystem error');
+    }
+  });
+});
+
 describe('classifyGitError', () => {
   it('tells auth, not-found and network apart', () => {
     expect(classifyGitError("fatal: could not read Username for 'https://github.com': terminal prompts disabled")).toBe('auth');
@@ -316,6 +381,28 @@ describe('pruneCache', () => {
     const removed = pruneCache(cacheDir, [sha('A')], { now });
     expect(removed.sort()).toEqual(['.tmp-1-abcd', sha('b')].sort());
     expect(fs.readdirSync(cacheDir).sort()).toEqual([sha('a'), sha('c'), '.tmp-2-abcd', 'notes'].sort());
+  });
+
+  it('cleans a leftover .tmp-del-* of any age', () => {
+    const now = Date.now();
+    folder('.tmp-del-abcd1234', 0, now);
+    expect(pruneCache(cacheDir, [], { now })).toEqual(['.tmp-del-abcd1234']);
+    expect(fs.readdirSync(cacheDir)).toEqual([]);
+  });
+
+  it('renames a pruned folder away so it is never reused, and refetches in full', async () => {
+    const repo = makeRepo(path.join(tmp, 'repo'));
+    const c1 = commit(repo, 'a.txt', 'one');
+    const def: SourceDefinition = { git: url(repo), commit: c1 };
+    const r = await resolveSource(def, ['x'], ctx);
+    const old = new Date(Date.now() - 30 * DAY);
+    fs.utimesSync(r.dir, old, old);
+
+    expect(pruneCache(cacheDir, [])).toEqual([c1]);
+    expect(fs.readdirSync(cacheDir)).toEqual([]);
+
+    const again = await resolveSource(def, ['x'], ctx);
+    expect(fs.readFileSync(path.join(again.dir, 'a.txt'), 'utf8')).toBe('one');
   });
 
   it('is a no-op without a cache folder', () => {

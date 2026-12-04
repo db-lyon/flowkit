@@ -329,20 +329,46 @@ export async function resolveCommit(
   } else if (def.ref) {
     const r = def.ref;
     patterns = [r, `${r}^{}`];
-    preferred = [r, `refs/tags/${r}^{}`, `refs/tags/${r}`, `refs/heads/${r}`, `${r}^{}`];
+    preferred = [`${r}^{}`, r];
   } else {
     patterns = ['HEAD'];
     preferred = patterns;
   }
 
-  const out = await runGit(ctx, fail, 'could not resolve a commit', url, ['ls-remote', url, ...patterns]);
+  // Run in the cache folder, not the process cwd: a checkout's .git/config
+  // (GitHub Actions) can carry its own Authorization header.
+  const what0 = 'could not resolve a commit';
+  fsStep(fail, what0, () => fs.mkdirSync(ctx.cacheDir, { recursive: true }));
+  const out = await runGit(ctx, fail, what0, url, ['ls-remote', url, ...patterns], ctx.cacheDir);
   const refs = parseLsRemote(out);
   for (const name of preferred) {
     const sha = refs.get(name);
     if (sha) return sha;
   }
-  // `ref: v1` may match a full name such as refs/heads/v1 through ls-remote's suffix matching.
-  if (def.ref && refs.size > 0) return [...refs.values()][0]!;
+  if (def.ref) {
+    // ls-remote matches by suffix. Accept only `refs/<kind>/<ref>` (one
+    // segment between), so `v1` never matches `refs/heads/team/v1`.
+    const r = def.ref;
+    const names = new Set<string>();
+    for (const full of refs.keys()) {
+      const base = full.replace(/\^\{\}$/, '');
+      if (base.startsWith('refs/') && base.split('/').slice(2).join('/') === r && base.split('/').length === 2 + r.split('/').length) {
+        names.add(base);
+      }
+    }
+    if (names.size > 1) {
+      throw fail.error(
+        what0,
+        `ref "${r}" is ambiguous; it matches ${[...names].sort().join(', ')}. Use the full ref name.`,
+        'unknown',
+      );
+    }
+    if (names.size === 1) {
+      const base = [...names][0]!;
+      const sha = refs.get(`${base}^{}`) ?? refs.get(base);
+      if (sha) return sha;
+    }
+  }
   const what = def.release ? `release tag of "${def.release}"` : describePin(def);
   throw fail.error('could not resolve a commit', `${what} was not found in the remote`, 'not-found');
 }
@@ -357,6 +383,15 @@ export function touchCommitDir(dir: string, now = new Date()): void {
     fs.utimesSync(dir, now, now);
   } catch {
     // A folder pruned by another process just fetches again next time.
+  }
+}
+
+/** Run a filesystem step, turning a raw fs error into a source error. */
+function fsStep(fail: Failure, what: string, fn: () => void): void {
+  try {
+    fn();
+  } catch (err) {
+    throw fail.error(what, `filesystem error: ${(err as Error).message}`, 'unknown');
   }
 }
 
@@ -389,9 +424,11 @@ export async function fetchCommit(
   const url = sourceUrl(def, ctx.githubBase);
   const what = `could not fetch ${commit.slice(0, 12)}`;
 
-  fs.mkdirSync(ctx.cacheDir, { recursive: true });
   const tmp = path.join(ctx.cacheDir, tempName());
-  fs.mkdirSync(tmp);
+  fsStep(fail, what, () => {
+    fs.mkdirSync(ctx.cacheDir, { recursive: true });
+    fs.mkdirSync(tmp);
+  });
   try {
     await runGit(ctx, fail, what, url, ['init', '-q'], tmp);
     try {
@@ -407,11 +444,13 @@ export async function fetchCommit(
       }
     }
     await runGit(ctx, fail, what, url, ['-c', 'advice.detachedHead=false', '-c', 'core.longpaths=true', 'checkout', '-q', 'FETCH_HEAD'], tmp);
-    fs.rmSync(path.join(tmp, '.git'), { recursive: true, force: true, maxRetries: 3 });
+    fsStep(fail, what, () => fs.rmSync(path.join(tmp, '.git'), { recursive: true, force: true, maxRetries: 3 }));
     try {
       fs.renameSync(tmp, target);
     } catch (err) {
-      if (!fs.existsSync(target)) throw err;
+      if (!fs.existsSync(target)) {
+        throw fail.error(what, `could not move the fetched copy into the cache: ${(err as Error).message}`, 'unknown');
+      }
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   } catch (err) {
@@ -471,10 +510,21 @@ export function pruneCache(cacheDir: string, keep: Iterable<string>, options: Pr
     if (isCommit && keepSet.has(name.toLowerCase())) continue;
     const full = path.join(cacheDir, name);
     try {
-      const age = now - fs.statSync(full).mtimeMs;
-      if (age < (isTemp ? Math.min(maxAge, 24 * 60 * 60 * 1000) : maxAge)) continue;
-      fs.rmSync(full, { recursive: true, force: true, maxRetries: 3 });
-      removed.push(name);
+      // A leftover from an interrupted delete is garbage whatever its age.
+      if (!name.startsWith('.tmp-del-')) {
+        const age = now - fs.statSync(full).mtimeMs;
+        if (age < (isTemp ? Math.min(maxAge, 24 * 60 * 60 * 1000) : maxAge)) continue;
+      }
+      let doomed = full;
+      if (isCommit) {
+        // Rename first: an interrupted delete then leaves `.tmp-del-*`, never a
+        // half-deleted `<sha>/` that fetchCommit would trust.
+        doomed = path.join(cacheDir, `.tmp-del-${randomBytes(4).toString('hex')}`);
+        fs.renameSync(full, doomed);
+        removed.push(name);
+      }
+      fs.rmSync(doomed, { recursive: true, force: true, maxRetries: 3 });
+      if (!isCommit) removed.push(name);
     } catch {
       // Another process may be using or removing it; try again next load.
     }
