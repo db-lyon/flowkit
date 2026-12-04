@@ -343,7 +343,9 @@ function sourceNames(loaded: LoadedSources<EngineConfig>, runner: InstanceType<t
   const listed: SourceFallback[] = runner.fallbacks;
   const fallback: string | undefined = registry.fallbackFor('studio:shell');
   const rec: RollbackRecord = { taskName: 'undeploy', payload: {}, scope: 'studio' };
-  void [scope, viaRoot, viaTask, listed, fallback, rec, rootResolveName('x', 'a')];
+  const scoped: Readonly<Record<string, unknown>> = registry.scopeContext('studio');
+  const projectDir: string | undefined = ({ projectDir: '/studio' } satisfies RootTaskContext).projectDir;
+  void [scope, viaRoot, viaTask, listed, fallback, rec, scoped, projectDir, rootResolveName('x', 'a')];
 }
 void sourceNames;
 void PublicComposite;

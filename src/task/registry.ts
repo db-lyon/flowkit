@@ -19,6 +19,7 @@ import {
   sourceScope,
   type SourceAddress,
 } from './names.js';
+import { shellScriptTask } from './shell-task.js';
 
 export type TaskConstructor = new (
   ctx: TaskContext,
@@ -62,6 +63,10 @@ export interface TaskDescription {
 /** Candidate files for a class path under a source root; see `SourceProfile.classPathCandidates`. */
 export type ClassPathCandidates = (classPath: string, root: string) => string[];
 
+type SourceContextFor = (source: SourceAddress) => Record<string, unknown> | undefined;
+
+const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({});
+
 export interface TaskRegistryOptions {
   /**
    * The directory a dotted `class_path` is resolved against when it is not
@@ -93,6 +98,8 @@ export class TaskRegistry {
   private sourceMap: Record<string, SourceAddress>;
   private aliasMap: Record<string, string>;
   private candidatesFor: ClassPathCandidates | undefined;
+  private contextForSource: SourceContextFor | undefined;
+  private scopeContextCache = new Map<string, Record<string, unknown>>();
 
   constructor(options: TaskRegistryOptions = {}) {
     this.baseDir = options.baseDir;
@@ -103,18 +110,43 @@ export class TaskRegistry {
 
   /**
    * Address the sources `loadSources` returned: their roots for class paths and
-   * files, and their aliases. Pass the profile to use its `classPathCandidates`.
-   * Replaces any sources and aliases set before.
+   * files, and their aliases. Pass the profile to use its `classPathCandidates`
+   * and `contextFor` (see `scopeContext`). Replaces any sources and aliases set
+   * before.
    */
-  useSources(
-    loaded: { sources: Record<string, SourceAddress>; aliases?: Record<string, string> },
-    profile?: { classPathCandidates?: ClassPathCandidates },
+  useSources<S extends SourceAddress>(
+    loaded: { sources: Record<string, S>; aliases?: Record<string, string> },
+    profile?: {
+      classPathCandidates?: ClassPathCandidates;
+      contextFor?: (source: S) => Record<string, unknown> | undefined;
+    },
   ): this {
     this.sourceMap = loaded.sources;
     this.aliasMap = loaded.aliases ?? {};
     if (profile?.classPathCandidates) this.candidatesFor = profile.classPathCandidates;
+    if (profile?.contextFor) this.contextForSource = profile.contextFor as SourceContextFor;
     this.dynamicCache.clear();
+    this.scopeContextCache.clear();
     return this;
+  }
+
+  /**
+   * The values a task running in `scope` gets on its `TaskContext`: the
+   * profile's `contextFor(source)`, then `projectDir`, the source's root. Empty
+   * for the host scope (`''`) and for a scope that is not a declared source.
+   * `contextFor` is called once per source and remembered until the next
+   * `useSources`.
+   */
+  scopeContext(scope: string | undefined): Readonly<Record<string, unknown>> {
+    if (!scope) return EMPTY_CONTEXT;
+    const src = this.sourceMap[scope];
+    if (!src) return EMPTY_CONTEXT;
+    let values = this.scopeContextCache.get(scope);
+    if (!values) {
+      values = { ...this.contextForSource?.(src), projectDir: src.root };
+      this.scopeContextCache.set(scope, values);
+    }
+    return values;
   }
 
   /** The sources this registry addresses, keyed by chain. */
@@ -188,7 +220,8 @@ export class TaskRegistry {
    * source (`A:target`, the longest matching chain) resolves in that source:
    *
    * 1. a file, if the target ends in `.ts`, `.js` or `.mjs`, loaded as a task
-   *    class from under the source root;
+   *    class from under the source root; a `.sh` file runs as `bash <file>`
+   *    through `ShellTask` (see `shellScriptTask`);
    * 2. a task the host registered in code by name (`register`), such as
    *    `shell`;
    * 3. a class path in the source, through `classPathCandidates` (`/` and `.`
@@ -217,13 +250,15 @@ export class TaskRegistry {
     const target = name.slice(source.length + 1);
 
     const ext = scriptExtension(target);
-    if (ext === '.sh') {
-      throw new Error(`${label}: "${target}" is a shell script; shell script targets are not supported yet`);
-    }
     if (ext) {
       const file = this.fileIn(src, target, label);
       if (!fs.existsSync(file)) {
         throw new Error(`${label}: cannot resolve task "${name}": no file ${file}`);
+      }
+      if (ext === '.sh') {
+        const ctor = shellScriptTask(file, `${label}: task "${name}"`);
+        this.dynamicCache.set(name, ctor);
+        return ctor;
       }
       return this.loadInSource(label, name, file, path.basename(target, ext));
     }

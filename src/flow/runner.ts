@@ -602,13 +602,31 @@ export class FlowRunner {
    * The context fields bound to a reference scope. A task that calls another
    * in a different source scope (`BaseTask.resolve`) rebuilds them through
    * `__inScope`; children it runs with `ctx.step` still join the same sink.
+   *
+   * In a source scope these include the source's `projectDir` and the
+   * profile's `contextFor(source)` values (`registry.scopeContext`). They are
+   * added only for a non-empty scope, so a host-scope context is exactly what
+   * it was before sources existed. Runner-owned fields are spread after them.
    */
   private scopeBound(references: ReferenceContext, sink?: ChildSink): Partial<TaskContext> {
+    const scopeValues = this.registry.scopeContext(references.scope);
     return {
+      ...scopeValues,
       taskReferenceContext: references,
       runAgent: (agentName, input, depth, ledger) =>
         this.runAgentTool(agentName, input, depth, ledger, references),
-      __inScope: (refs: ReferenceContext) => this.scopeBound(refs, sink && { ...sink, references: refs }),
+      __inScope: (refs: ReferenceContext) => {
+        // The callee's context is built from the caller's (`BaseTask`), so
+        // the caller scope's own values must not carry over: each one the
+        // callee scope does not set goes back to the host context's value,
+        // and `undefined` tells `BaseTask` to drop the key.
+        const next = this.scopeBound(refs, sink && { ...sink, references: refs });
+        const reset: Record<string, unknown> = {};
+        for (const key of Object.keys(scopeValues)) {
+          if (!(key in next)) reset[key] = this.ctx[key];
+        }
+        return { ...reset, ...next };
+      },
       ...(sink
         ? {
             step: (target: ChildStepTarget, options?: Record<string, unknown>, spec?: ChildStepSpec) =>

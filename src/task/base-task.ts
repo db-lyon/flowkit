@@ -54,6 +54,14 @@ export interface TaskContext {
    */
   taskReferenceContext?: ReferenceContext;
   /**
+   * Root folder of the source this task runs in, set by `FlowRunner` for tasks
+   * in a source scope. A task runs in the scope of the step or caller that
+   * invoked it, so a host-registered `shell` invoked by a step in source `A`
+   * gets `A`'s root. Unset for tasks invoked from the host config (unless the
+   * host context carries its own value). `ShellTask` uses it as the default `cwd`.
+   */
+  projectDir?: string;
+  /**
    * Run a configured flow as an agent tool. Wired by `FlowRunner`; absent when
    * a task runs outside one. Returns a task-shaped result whose `data.steps`
    * maps each step name to its output.
@@ -81,9 +89,11 @@ export interface TaskContext {
   step?: ChildStepRunner;
   /**
    * Internal, wired by `FlowRunner`: the context fields bound to a reference
-   * scope (`taskReferenceContext`, `step`, `runAgent`), rebuilt for `references`.
-   * `BaseTask.resolve` uses it when the task it calls runs in another source
-   * scope, so the callee's own `ctx.step` and sub-agents resolve in its scope.
+   * scope (`taskReferenceContext`, `step`, `runAgent`, and in a source scope
+   * `projectDir` and the profile's `contextFor` values), rebuilt for
+   * `references`. `BaseTask.resolve` uses it when the task it calls runs in
+   * another source scope, so the callee's own `ctx.step` and sub-agents resolve
+   * in its scope. A key set to `undefined` is removed from the callee's context.
    */
   __inScope?: (references: ReferenceContext) => Partial<TaskContext>;
   /** Current agent-recursion depth, threaded by `FlowRunner.runAgent`. */
@@ -300,13 +310,37 @@ export abstract class BaseTask<TOpts = Record<string, unknown>> {
       refs = { ...(parentRefs ?? { steps: [] }) };
       if (scope) refs.scope = scope;
       else delete refs.scope;
-      scoped = this.ctx.__inScope?.(refs) ?? { taskReferenceContext: refs };
+      scoped = this.ctx.__inScope?.(refs) ?? this.outOfRunnerScope(registry, parentRefs?.scope, refs);
     }
     const resolved = resolveTaskCall(identity, this.ctx.taskDefinitions, options, refs);
     // A task-to-task call is ordinary work: it does not inherit the caller's
     // hook or rollback phase.
     const childCtx: TaskContext = { ...this.ctx, ...scoped, executionPhase: DEFAULT_EXECUTION_PHASE };
+    // A scope change marks the previous scope's own values `undefined` when the
+    // host context has none: they are dropped, not carried over.
+    for (const [key, value] of Object.entries(scoped)) {
+      if (value === undefined) delete childCtx[key];
+    }
     return registry.create(resolved.classPath, childCtx, resolved.options) as Promise<T>;
+  }
+
+  /**
+   * Scope-bound fields for a callee in another scope when no `FlowRunner` wired
+   * `__inScope`: the new references and the callee scope's values
+   * (`projectDir`, `contextFor`). A previous scope's value still on the context
+   * as the registry gave it is dropped (`undefined`).
+   */
+  private outOfRunnerScope(
+    registry: TaskRegistry,
+    fromScope: string | undefined,
+    refs: ReferenceContext,
+  ): Partial<TaskContext> {
+    const next = registry.scopeContext(refs.scope);
+    const out: Partial<TaskContext> = {};
+    for (const [key, value] of Object.entries(registry.scopeContext(fromScope))) {
+      if (!(key in next) && this.ctx[key] === value) out[key] = undefined;
+    }
+    return { ...out, ...next, taskReferenceContext: refs };
   }
 
   private requireRegistry(taskName: string): TaskRegistry {

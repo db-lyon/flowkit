@@ -1,5 +1,7 @@
 import { spawn } from 'node:child_process';
-import { BaseTask, type TaskResult } from './base-task.js';
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+import { BaseTask, type TaskContext, type TaskResult } from './base-task.js';
 import {
   beginShellTermination,
   POSIX_SIGTERM_GRACE_MS,
@@ -45,6 +47,9 @@ function isAbortSignal(value: unknown): value is AbortSignal {
  *         command: npm run build
  *         cwd: /path/to/project    # optional
  *         timeout: 300000           # optional, default 5 min
+ *
+ * Without `cwd`, a shell task running in a source (see `TaskContext.projectDir`)
+ * runs in the source's root; elsewhere it runs in the process's working directory.
  */
 export class ShellTask extends BaseTask<ShellTaskOptions> {
   get taskName() {
@@ -61,7 +66,10 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
   }
 
   async execute(): Promise<TaskResult> {
-    const { command, cwd, timeout = 300_000, signal } = this.options;
+    const { command, timeout = 300_000, signal } = this.options;
+    // A task running in a source defaults to the source's root (`projectDir`);
+    // in the host scope `projectDir` is unset and the process cwd applies.
+    const cwd = this.options.cwd ?? this.ctx.projectDir;
 
     // Do this before creating the Promise (and, importantly, before spawn) so
     // an already-cancelled run cannot launch a process at all.
@@ -313,4 +321,64 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
       });
     });
   }
+}
+
+/**
+ * bash on `PATH` for Windows, such as Git Bash, or undefined. The WSL launchers
+ * (`System32\bash.exe`, `WindowsApps\bash.exe`) are skipped: they run the script
+ * inside WSL, where Windows paths and the source's folder do not apply.
+ */
+export function findWindowsBash(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const systemRoot = (env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows').toLowerCase();
+  const dirs = (env.PATH ?? env.Path ?? '').split(';').filter(Boolean);
+  for (const dir of dirs) {
+    const lower = path.win32.normalize(dir).toLowerCase();
+    if (lower.startsWith(path.win32.join(systemRoot, 'system32')) || lower.includes('\\windowsapps')) {
+      continue;
+    }
+    const candidate = path.win32.join(dir, 'bash.exe');
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/** The command line that runs `file` with bash, or throws when Windows has no bash on `PATH`. */
+function bashCommand(file: string, label: string): string {
+  if (process.platform !== 'win32') return `bash '${file.replace(/'/g, `'\\''`)}'`;
+  const bash = findWindowsBash();
+  if (!bash) {
+    throw new Error(
+      `${label}: running "${file}" needs bash, and no bash was found on PATH ` +
+        `(WSL's bash.exe is not used). Put Git Bash's folder on PATH, or run the script ` +
+        `with \`task: shell\` and an explicit command.`,
+    );
+  }
+  return `"${bash}" "${file.replace(/\\/g, '/')}"`;
+}
+
+/**
+ * A task class that runs the shell script `file` as `bash <file>` through
+ * `ShellTask`: what a `.sh` target in a source resolves to. It takes
+ * `ShellTask`'s options except `command`; without `cwd` it runs in
+ * `projectDir`, the root of the source it runs in. `label` names the source
+ * and target in errors.
+ */
+export function shellScriptTask(
+  file: string,
+  label: string,
+): new (ctx: TaskContext, options: Record<string, unknown>) => BaseTask {
+  class ShellScriptTask extends ShellTask {
+    get taskName() {
+      return `shell:${file}`;
+    }
+
+    protected validate(): void {
+      if (this.options.command !== undefined) {
+        throw new Error(`${label}: a shell script target runs the script itself; remove the "command" option`);
+      }
+      this.options = { ...this.options, command: bashCommand(file, label) };
+      super.validate();
+    }
+  }
+  return ShellScriptTask as unknown as new (ctx: TaskContext, options: Record<string, unknown>) => BaseTask;
 }
