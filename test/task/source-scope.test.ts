@@ -8,7 +8,8 @@ import type { LoadedSource } from '../../src/config/sources-types.js';
 import { EngineConfigSchema } from '../../src/config/schema.js';
 import { TaskRegistry, type TaskConstructor } from '../../src/task/registry.js';
 import { FlowRunner } from '../../src/flow/runner.js';
-import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
+import { BaseTask, type TaskContext, type TaskResult } from '../../src/task/base-task.js';
+import type { LLMProvider } from '../../src/task/llm-provider.js';
 import { ShellTask, findWindowsBash } from '../../src/task/shell-task.js';
 
 const M = 'flowkit.yml';
@@ -20,6 +21,7 @@ beforeEach(() => {
   const root = path.resolve('node_modules', '.cache');
   fs.mkdirSync(root, { recursive: true });
   tmp = fs.mkdtempSync(path.join(root, 'flowkit-source-scope-'));
+  (globalThis as { __seen?: Seen[] }).__seen = [];
 });
 afterEach(() => {
   fs.rmSync(tmp, { recursive: true, force: true });
@@ -62,6 +64,50 @@ class Probe extends BaseTask {
   }
 }
 
+type Seen = {
+  who: string;
+  hasProjectDir: boolean;
+  projectDir?: unknown;
+  shared?: unknown;
+  hasLibOnly: boolean;
+  phase?: string;
+  scope?: string;
+  output?: unknown;
+};
+const seen = () => ((globalThis as { __seen?: Seen[] }).__seen ??= []);
+
+function snapshot(who: string, c: TaskContext): Seen {
+  return {
+    who,
+    hasProjectDir: 'projectDir' in c,
+    projectDir: c.projectDir,
+    shared: c.shared,
+    hasLibOnly: 'libOnly' in c,
+    phase: (c as { executionPhase?: string }).executionPhase,
+    scope: c.taskReferenceContext?.scope,
+  };
+}
+
+/** Records the context it ran with on `globalThis.__seen`. */
+class Recorder extends BaseTask {
+  get taskName() {
+    return 'record';
+  }
+  async execute(): Promise<TaskResult> {
+    seen().push(snapshot(String(this.options.who ?? 'record'), this.ctx));
+    return { success: true };
+  }
+}
+
+/** ShellTask that also records its context and output. */
+class RecordingShell extends ShellTask {
+  async execute(): Promise<TaskResult> {
+    const r = await super.execute();
+    seen().push({ ...snapshot('shell', this.ctx), output: r.data?.output });
+    return r;
+  }
+}
+
 const bashAvailable =
   process.platform === 'win32'
     ? findWindowsBash() !== undefined
@@ -74,6 +120,9 @@ const HOST_YML = {
   tasks: {
     // An override: the host's options deep-merge over lib's probe-task.
     'lib:probe-task': { options: { from: 'host' } },
+    // Host-scope tasks lib reaches through the aliases in `HOST_ALIASES`.
+    'host-record': { class_path: 'record', options: { who: 'host-record' } },
+    'host-shell-task': { class_path: 'shell', options: { command: PRINT_CWD } },
   },
   flows: {
     'host-shell': { steps: { 1: { task: 'shell', options: { command: PRINT_CWD } } } },
@@ -94,7 +143,36 @@ tasks:
     class_path: tasks.CallUtil
   step-util:
     class_path: tasks.StepUtil
+  call-host:
+    class_path: tasks.CallHost
+  deploy:
+    class_path: tasks.Deploy
+  fail:
+    class_path: tasks.Fail
+  undo:
+    class_path: record
+    options:
+      who: undo
+  tidy:
+    class_path: record
+    options:
+      who: tidy
 flows:
+  ship:
+    rollback_on_failure: true
+    steps:
+      1:
+        task: deploy
+      2:
+        task: fail
+  hooked:
+    steps:
+      1:
+        task: tidy
+    finally:
+      - task: tidy
+        options:
+          who: finally-hook
   build:
     steps:
       1:
@@ -117,6 +195,43 @@ flows:
           command: echo nope
 `;
 
+const LIB_AGENTS_YML = `
+agents:
+  helper:
+    system: LIBAGENT
+    budget:
+      tokenBudget: 100000
+    tools:
+      - name: hp
+        task: hostprobe
+      - name: hs
+        task: hostshell
+      - name: rec
+        task: tidy
+`;
+
+/** Names lib uses that resolve, through aliases, to host-scope tasks. */
+const HOST_ALIASES = { 'lib:hostprobe': 'host-record', 'lib:hostshell': 'host-shell-task' };
+
+/** LIBAGENT calls `hp`, `hs` and `rec` once, then stops. */
+function agentProvider(): LLMProvider {
+  let n = 0;
+  return {
+    async complete() {
+      if (n++ > 0) return { text: 'done', finishReason: 'stop' };
+      return {
+        text: '',
+        finishReason: 'tool_use',
+        toolCalls: [
+          { id: '1', name: 'hp', arguments: {} },
+          { id: '2', name: 'hs', arguments: {} },
+          { id: '3', name: 'rec', arguments: {} },
+        ],
+      };
+    },
+  };
+}
+
 const UTIL_YML = `
 tasks:
   noop:
@@ -125,7 +240,13 @@ tasks:
 
 function writeLib(): void {
   const lib = path.join(tmp, 'lib');
-  write(path.join(lib, M), LIB_YML);
+  write(path.join(lib, M), LIB_YML + LIB_AGENTS_YML);
+  write(path.join(lib, 'tasks', 'CallHost.ts'), taskFile('CallHost', `await this.call('hostshell'); return this.call('hostprobe');`));
+  write(
+    path.join(lib, 'tasks', 'Deploy.ts'),
+    taskFile('Deploy', `return { success: true, rollback: { taskName: 'undo', payload: {} } };`),
+  );
+  write(path.join(lib, 'tasks', 'Fail.ts'), taskFile('Fail', `return { success: false, error: new Error('boom') };`));
   write(path.join(lib, 'tasks', 'CallUtil.ts'), taskFile('CallUtil', `return this.call('util:probe');`));
   write(path.join(lib, 'tasks', 'StepUtil.ts'), taskFile('StepUtil', `return this.step('util:probe');`));
   write(path.join(lib, 'scripts', 'hello.sh'), 'echo "hello from $(basename "$PWD")"\n');
@@ -141,8 +262,9 @@ async function setup(opts: { withContextFor?: boolean } = {}) {
   writeLib();
   const host = EngineConfigSchema.parse(HOST_YML);
   const registry = new TaskRegistry({ baseDir: tmp })
-    .register('shell', ShellTask as unknown as TaskConstructor)
-    .register('probe', Probe);
+    .register('shell', RecordingShell as unknown as TaskConstructor)
+    .register('probe', Probe)
+    .register('record', Recorder);
   const profile = opts.withContextFor === false ? {} : { contextFor };
   const loaded = await loadSources(host, {
     configDir: tmp,
@@ -150,12 +272,13 @@ async function setup(opts: { withContextFor?: boolean } = {}) {
     profile,
     registeredTasks: registry.listRegistered(),
   });
-  registry.useSources(loaded, profile);
+  registry.useSources({ ...loaded, aliases: { ...loaded.aliases, ...HOST_ALIASES } }, profile);
   const runner = new FlowRunner({
     tasks: loaded.config.tasks,
     flows: loaded.config.flows,
+    agents: loaded.config.agents,
     registry,
-    context: { shared: 'host' },
+    context: { shared: 'host', llm: agentProvider() },
   });
   return { runner, registry, loaded };
 }
@@ -180,13 +303,16 @@ describe('projectDir and ShellTask cwd', () => {
     expect(probe.steps[0]!.result!.data).toMatchObject({ hasProjectDir: false, shared: 'host', hasLibOnly: false });
   });
 
-  it('ShellTask: an explicit cwd wins over projectDir', async () => {
+  it('ShellTask: projectDir is the default cwd only in a source scope; an explicit cwd wins', async () => {
     const out = path.join(tmp, 'other');
     fs.mkdirSync(out);
-    const viaProject = await new ShellTask({ projectDir: out }, { command: PRINT_CWD }).run();
+    const inSource = { projectDir: out, taskReferenceContext: { steps: [], scope: 'lib' } };
+    const viaProject = await new ShellTask(inSource, { command: PRINT_CWD }).run();
     expect(real(viaProject.data!.output as string)).toBe(real(out));
-    const explicit = await new ShellTask({ projectDir: out }, { command: PRINT_CWD, cwd: tmp }).run();
+    const explicit = await new ShellTask(inSource, { command: PRINT_CWD, cwd: tmp }).run();
     expect(real(explicit.data!.output as string)).toBe(real(tmp));
+    const noScope = await new ShellTask({ projectDir: out }, { command: PRINT_CWD }).run();
+    expect(real(noScope.data!.output as string)).toBe(real(process.cwd()));
   });
 });
 
@@ -269,6 +395,82 @@ describe('contextFor', () => {
       projectDir: loaded.sources.lib!.root,
       shared: 'host',
       hasLibOnly: false,
+    });
+  });
+});
+
+describe('a host projectDir does not move shell', () => {
+  it('a host with no sources and context.projectDir runs shell in the process cwd', async () => {
+    const elsewhere = path.join(tmp, 'elsewhere');
+    fs.mkdirSync(elsewhere);
+    const cfg = EngineConfigSchema.parse({
+      flows: { f: { steps: { 1: { task: 'shell', options: { command: PRINT_CWD } } } } },
+    });
+    const registry = new TaskRegistry({ baseDir: tmp }).register('shell', ShellTask as unknown as TaskConstructor);
+    const runner = new FlowRunner({ tasks: cfg.tasks, flows: cfg.flows, registry, context: { projectDir: elsewhere } });
+    const res = await runner.run({ flowName: 'f' });
+    expect(res.success).toBe(true);
+    expect(real(res.steps[0]!.result!.data!.output as string)).toBe(real(process.cwd()));
+  });
+
+  it('a source task calling back into host scope runs host shell in the process cwd, with host values', async () => {
+    const { runner } = await setup();
+    const res = await runner.runTask('lib:call-host');
+    expect(res.success).toBe(true);
+    const [shell, rec] = seen();
+    expect(shell).toMatchObject({ who: 'shell', hasProjectDir: false, hasLibOnly: false, shared: 'host' });
+    expect(shell!.scope).toBeUndefined();
+    expect(real(shell!.output as string)).toBe(real(process.cwd()));
+    expect(rec).toMatchObject({ who: 'host-record', hasProjectDir: false, hasLibOnly: false, shared: 'host' });
+  });
+});
+
+describe('scope values on hooks, rollback and agents', () => {
+  it("a rollback record created in lib runs its task with lib's values", async () => {
+    const { runner, loaded } = await setup();
+    const res = await runner.run({ flowName: 'lib:ship' });
+    expect(res.success).toBe(false);
+    expect(res.rollback).toMatchObject({ attempted: 1, succeeded: 1 });
+    expect(seen()).toEqual([
+      expect.objectContaining({
+        who: 'undo',
+        phase: 'rollback',
+        projectDir: loaded.sources.lib!.root,
+        shared: 'lib',
+        hasLibOnly: true,
+        scope: 'lib',
+      }),
+    ]);
+  });
+
+  it("a hook step in a source flow runs with the source's values", async () => {
+    const { runner, loaded } = await setup();
+    const res = await runner.run({ flowName: 'lib:hooked' });
+    expect(res.success).toBe(true);
+    const hook = seen().find((s) => s.who === 'finally-hook');
+    expect(hook).toMatchObject({
+      phase: 'finally',
+      projectDir: loaded.sources.lib!.root,
+      shared: 'lib',
+      hasLibOnly: true,
+      scope: 'lib',
+    });
+  });
+
+  it('an agent in lib: its lib tool gets lib values; a host-scope tool drops them and sees the host values', async () => {
+    const { runner, loaded } = await setup();
+    const res = await runner.runTask('lib:helper', { prompt: 'go' });
+    expect(res.success).toBe(true);
+    const byWho = Object.fromEntries(seen().map((s) => [s.who, s]));
+    expect(byWho['host-record']).toMatchObject({ hasProjectDir: false, hasLibOnly: false, shared: 'host' });
+    expect(byWho['host-record']!.scope).toBeUndefined();
+    expect(byWho.shell).toMatchObject({ hasProjectDir: false, hasLibOnly: false, shared: 'host' });
+    expect(real(byWho.shell!.output as string)).toBe(real(process.cwd()));
+    expect(byWho.tidy).toMatchObject({
+      projectDir: loaded.sources.lib!.root,
+      shared: 'lib',
+      hasLibOnly: true,
+      scope: 'lib',
     });
   });
 });

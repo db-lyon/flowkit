@@ -48,8 +48,9 @@ function isAbortSignal(value: unknown): value is AbortSignal {
  *         cwd: /path/to/project    # optional
  *         timeout: 300000           # optional, default 5 min
  *
- * Without `cwd`, a shell task running in a source (see `TaskContext.projectDir`)
- * runs in the source's root; elsewhere it runs in the process's working directory.
+ * Without `cwd`, a shell task running in a source scope (see
+ * `TaskContext.projectDir`) runs in the source's root; elsewhere it runs in the
+ * process's working directory, whatever `projectDir` a host context carries.
  */
 export class ShellTask extends BaseTask<ShellTaskOptions> {
   get taskName() {
@@ -67,9 +68,11 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
 
   async execute(): Promise<TaskResult> {
     const { command, timeout = 300_000, signal } = this.options;
-    // A task running in a source defaults to the source's root (`projectDir`);
-    // in the host scope `projectDir` is unset and the process cwd applies.
-    const cwd = this.options.cwd ?? this.ctx.projectDir;
+    // A task running in a source scope defaults to the source's root
+    // (`projectDir`). Outside one the process cwd applies, as before sources,
+    // even when a host context carries a `projectDir` of its own.
+    const inSource = Boolean(this.ctx.taskReferenceContext?.scope);
+    const cwd = this.options.cwd ?? (inSource ? this.ctx.projectDir : undefined);
 
     // Do this before creating the Promise (and, importantly, before spawn) so
     // an already-cancelled run cannot launch a process at all.

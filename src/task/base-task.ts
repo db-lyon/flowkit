@@ -57,8 +57,11 @@ export interface TaskContext {
    * Root folder of the source this task runs in, set by `FlowRunner` for tasks
    * in a source scope. A task runs in the scope of the step or caller that
    * invoked it, so a host-registered `shell` invoked by a step in source `A`
-   * gets `A`'s root. Unset for tasks invoked from the host config (unless the
-   * host context carries its own value). `ShellTask` uses it as the default `cwd`.
+   * gets `A`'s root. Flowkit does not set it for tasks in the host scope; a
+   * host context may carry its own value, which passes through untouched.
+   * `ShellTask` uses it as the default `cwd` only in a source scope (a non-empty
+   * `taskReferenceContext.scope`), so a host `projectDir` never moves a shell
+   * command's working directory.
    */
   projectDir?: string;
   /**
