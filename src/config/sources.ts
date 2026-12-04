@@ -87,7 +87,14 @@ export async function loadSourcesWith<T extends ConfigWithSources>(
   const host = options.hostSources ?? {};
   const local = options.localSources ?? {};
   if (Object.keys(committed).length + Object.keys(host).length + Object.keys(local).length === 0) {
-    return { config, sources: {}, aliases: {}, sections: {}, warnings: [] };
+    return {
+      config,
+      sources: {},
+      aliases: {},
+      sections: {},
+      warnings: [],
+      hostDir: path.resolve(options.configDir),
+    };
   }
   const loader = new SourceLoader(options, fetch);
   return loader.load(config);
@@ -196,6 +203,7 @@ class SourceLoader {
       aliases,
       sections: this.sections,
       warnings: this.warnings,
+      hostDir: this.configDir,
     };
   }
 
@@ -742,8 +750,11 @@ function realpathLoose(p: string): string {
   }
 }
 
-/** Whether `p` is `dir` or inside it, comparing real paths so symlinks cannot escape. */
-function isInside(p: string, dir: string): boolean {
+/**
+ * Whether `p` is `dir` or inside it, comparing real paths so symlinks cannot escape.
+ * @internal
+ */
+export function isInside(p: string, dir: string): boolean {
   const rel = path.relative(realpathLoose(dir), realpathLoose(p));
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
 }

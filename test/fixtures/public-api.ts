@@ -345,7 +345,9 @@ function sourceNames(loaded: LoadedSources<EngineConfig>, runner: InstanceType<t
   const rec: RollbackRecord = { taskName: 'undeploy', payload: {}, scope: 'studio' };
   const scoped: Readonly<Record<string, unknown>> = registry.scopeContext('studio');
   const projectDir: string | undefined = ({ projectDir: '/studio' } satisfies RootTaskContext).projectDir;
-  void [scope, viaRoot, viaTask, listed, fallback, rec, scoped, projectDir, rootResolveName('x', 'a')];
+  const hostDir: string | undefined = loaded.hostDir ?? registry.hostDir;
+  const resolved: string = registry.resolvePath('host:x', 'studio');
+  void [scope, viaRoot, viaTask, listed, fallback, rec, scoped, projectDir, rootResolveName('x', 'a'), hostDir, resolved];
 }
 void sourceNames;
 void PublicComposite;

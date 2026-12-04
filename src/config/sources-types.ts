@@ -140,4 +140,10 @@ export interface LoadedSources<T = unknown> {
   sections: Record<string, Record<string, unknown>>;
   /** Non-fatal problems, each naming its source. */
   warnings: string[];
+  /**
+   * Absolute folder of the host config (`configDir`). `${path.host}` and the
+   * bare `${path.x}` of the host config resolve against it;
+   * `TaskRegistry.useSources` carries it to the runner.
+   */
+  hostDir?: string;
 }

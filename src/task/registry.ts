@@ -20,6 +20,7 @@ import {
   type SourceAddress,
 } from './names.js';
 import { shellScriptTask } from './shell-task.js';
+import { resolvePathReference } from './paths.js';
 
 export type TaskConstructor = new (
   ctx: TaskContext,
@@ -87,6 +88,11 @@ export interface TaskRegistryOptions {
    * `<p>/index.js` under the source root.
    */
   classPathCandidates?: ClassPathCandidates;
+  /**
+   * The host config's folder, for `${path.host}` and the host's `${path.x}`.
+   * `useSources` takes it from `loadSources(...).hostDir`.
+   */
+  hostDir?: string;
 }
 
 export class TaskRegistry {
@@ -100,9 +106,11 @@ export class TaskRegistry {
   private candidatesFor: ClassPathCandidates | undefined;
   private contextForSource: SourceContextFor | undefined;
   private scopeContextCache = new Map<string, Record<string, unknown>>();
+  private hostFolder: string | undefined;
 
   constructor(options: TaskRegistryOptions = {}) {
     this.baseDir = options.baseDir;
+    this.hostFolder = options.hostDir;
     this.sourceMap = options.sources ?? {};
     this.aliasMap = options.aliases ?? {};
     this.candidatesFor = options.classPathCandidates;
@@ -115,7 +123,7 @@ export class TaskRegistry {
    * before.
    */
   useSources<S extends SourceAddress>(
-    loaded: { sources: Record<string, S>; aliases?: Record<string, string> },
+    loaded: { sources: Record<string, S>; aliases?: Record<string, string>; hostDir?: string },
     profile?: {
       classPathCandidates?: ClassPathCandidates;
       contextFor?: (source: S) => Record<string, unknown> | undefined;
@@ -123,6 +131,7 @@ export class TaskRegistry {
   ): this {
     this.sourceMap = loaded.sources;
     this.aliasMap = loaded.aliases ?? {};
+    if (loaded.hostDir !== undefined) this.hostFolder = loaded.hostDir;
     if (profile?.classPathCandidates) this.candidatesFor = profile.classPathCandidates;
     if (profile?.contextFor) this.contextForSource = profile.contextFor as SourceContextFor;
     this.dynamicCache.clear();
@@ -147,6 +156,23 @@ export class TaskRegistry {
       this.scopeContextCache.set(scope, values);
     }
     return values;
+  }
+
+  /** The host config's folder, when known (`hostDir` option or `useSources`). */
+  get hostDir(): string | undefined {
+    return this.hostFolder;
+  }
+
+  /**
+   * Resolve the text after `path.` in a `${path...}` reference to an absolute,
+   * boundary-checked path. `scope` is the reference scope the text was written
+   * in; `hostDir` overrides the registry's host folder.
+   */
+  resolvePath(ref: string, scope?: string, hostDir?: string): string {
+    return resolvePathReference(ref, scope, {
+      hostDir: hostDir ?? this.hostFolder,
+      sources: this.sourceMap,
+    });
   }
 
   /** The sources this registry addresses, keyed by chain. */

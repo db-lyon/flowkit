@@ -12,6 +12,10 @@
  *                           ${env.HOME}) — the resolver is namespace-extensible,
  *                           symmetric with the pluggable `conditionEvaluator`.
  *
+ * `path` is reserved and parsed whole: `${path.x}`, `${path.B:x}`, `${path.host:x}`
+ * resolve to absolute, boundary-checked files through `ReferenceContext.paths`
+ * (see `resolvePathReference`).
+ *
  * For `steps`, `<id>` is a step number ("3") or a task name ("level.place_actor");
  * task names match the most recently completed step with that name, longest-prefix
  * wins. A reference filling the entire string yields the raw value (preserving
@@ -38,6 +42,13 @@ export interface ReferenceContext {
    * qualified with it; see `TaskRegistry.resolveName`.
    */
   scope?: string;
+  /**
+   * Resolves the text after `path.` in `${path.<ref>}` for work in `scope`
+   * (see `resolvePathReference`). `FlowRunner` sets it. Without it, a
+   * `${path...}` reference throws, because nothing says which folder it is
+   * relative to.
+   */
+  paths?: (ref: string, scope: string | undefined) => string;
 }
 
 /** Returned by resolveRef when the namespace is unregistered — leave the text literal. */
@@ -93,6 +104,18 @@ function resolveRef(namespace: string, ref: string, ctx: ReferenceContext): unkn
       );
     }
     return getPath(ctx.error, ref.split('.'));
+  }
+
+  // Reserved: `path` is parsed whole (dots and `/` in file names, `:` in the
+  // source chain), never as a dotted path into a host namespace.
+  if (namespace === 'path') {
+    if (!ctx.paths) {
+      throw new Error(
+        `\${path.${ref}}: no path resolver is configured. Run through FlowRunner, and pass ` +
+          '`hostDir` (or use `registry.useSources(loadSources(...))`) so the host config folder is known.',
+      );
+    }
+    return ctx.paths(ref, ctx.scope);
   }
 
   if (namespace === 'steps') {

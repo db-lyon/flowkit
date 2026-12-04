@@ -23,6 +23,8 @@ export type ScriptExtension = (typeof SCRIPT_EXTENSIONS)[number];
 export interface SourceAddress {
   /** Absolute folder names, class paths and files resolve from. */
   root: string;
+  /** Absolute folder no path may leave (`LoadedSource.boundary`). Defaults to `root`. */
+  boundary?: string;
   origin?: SourceOrigin;
   commit?: string;
   /** Resolve a path under the root with the boundary check (`LoadedSource.file`). */

@@ -399,6 +399,14 @@ export interface FlowRunnerConfig {
    */
   references?: Record<string, unknown>;
   /**
+   * The host config's folder: `${path.host}`, and `${path.x}` in the host's own
+   * config, resolve against it. Defaults to the registry's (set by
+   * `registry.useSources(loadSources(...))`). With neither, a `${path...}`
+   * reference is an error. `path` is a reserved namespace: `references` must
+   * not contain it.
+   */
+  hostDir?: string;
+  /**
    * Declarative agents. Each becomes runnable as a flow step (`task: <name>`)
    * and as another agent's `agent:` tool, and the runner wires `ctx.runFlow` /
    * `ctx.runAgent` so agents can call flows and sub-agents as tools.
@@ -465,6 +473,7 @@ export class FlowRunner {
   private hooks: FlowRunnerHooks;
   private conditionEvaluator?: ConditionEvaluator;
   private references?: Record<string, unknown>;
+  private pathResolver: NonNullable<ReferenceContext['paths']>;
   private agents: Record<string, AgentDefinition>;
   private nestedAgentTaskFactory: NestedAgentTaskFactory;
   private optionsScope: OptionsScope;
@@ -491,8 +500,16 @@ export class FlowRunner {
     this.registry = config.registry;
     this.hooks = config.hooks ?? {};
     this.conditionEvaluator = config.conditionEvaluator;
+    if (config.references && 'path' in config.references) {
+      throw new Error(
+        'FlowRunner: `path` is a reserved reference namespace (${path.x}, ${path.B:x}, ${path.host}); ' +
+          'rename the host namespace passed in `references`.',
+      );
+    }
     this.references = config.references;
-    this.baseReferences = { steps: [], namespaces: this.references };
+    const hostDir = config.hostDir;
+    this.pathResolver = (ref, scope) => this.registry.resolvePath(ref, scope, hostDir);
+    this.baseReferences = { steps: [], namespaces: this.references, paths: this.pathResolver };
     this.agents = config.agents ?? {};
     this.optionsScope = config.optionsScope ?? 'flat';
     this.strictStepReferences = config.strictStepReferences ?? false;
@@ -1359,6 +1376,7 @@ export class FlowRunner {
     const resolved = resolveReferences(when as unknown, {
       steps: completedSteps,
       namespaces: this.references,
+      paths: this.pathResolver,
       error,
     });
     return truthy(resolved);
@@ -2208,6 +2226,7 @@ export class FlowRunner {
     const refCtx: ReferenceContext = {
       steps: completedSteps,
       namespaces: this.references,
+      paths: this.pathResolver,
       error: errorCtx
         ? {
             message: errorCtx.error.message,
