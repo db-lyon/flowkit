@@ -450,14 +450,14 @@ const SAFE_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
 /**
  * Map a tool name to the form providers accept (`^[a-zA-Z0-9_-]{1,64}$`).
- * Valid names are unchanged. Other characters become `_`; a result over 64
- * characters keeps a readable prefix plus a hash of the original name.
+ * Valid names are unchanged. Any other name has its invalid characters turned
+ * into `_`, truncated to a readable prefix, and gets `_` plus a hash of the
+ * original appended, so `lib:deploy` cannot collide with `lib_deploy`.
  * Deterministic: no state, so the mapping is stable across runs.
  */
 export function safeToolName(name: string): string {
   if (SAFE_TOOL_NAME.test(name)) return name;
   const replaced = name.replace(/[^a-zA-Z0-9_-]/g, '_');
-  if (replaced.length >= 1 && replaced.length <= 64) return replaced;
   const hash = createHash('sha256').update(name).digest('hex').slice(0, 8);
   const prefix = replaced.slice(0, 55) || 'tool';
   return `${prefix}_${hash}`;
