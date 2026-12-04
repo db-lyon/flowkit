@@ -21,6 +21,7 @@ import {
 } from './names.js';
 import { shellScriptTask } from './shell-task.js';
 import { resolvePathReference } from './paths.js';
+import { useSourceImportHook } from './import-hook.js';
 
 export type TaskConstructor = new (
   ctx: TaskContext,
@@ -114,6 +115,7 @@ export class TaskRegistry {
     this.sourceMap = options.sources ?? {};
     this.aliasMap = options.aliases ?? {};
     this.candidatesFor = options.classPathCandidates;
+    useSourceImportHook(Object.values(this.sourceMap).map((s) => s.boundary ?? s.root));
   }
 
   /**
@@ -136,6 +138,7 @@ export class TaskRegistry {
     if (profile?.contextFor) this.contextForSource = profile.contextFor as SourceContextFor;
     this.dynamicCache.clear();
     this.scopeContextCache.clear();
+    useSourceImportHook(Object.values(loaded.sources).map((s) => s.boundary ?? s.root));
     return this;
   }
 
