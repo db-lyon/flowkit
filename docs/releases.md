@@ -2,14 +2,49 @@
 
 ## Unreleased
 
-- **Sources.** A `sources:` key names other projects, by local `path` or by
-  `github` / `git` URL with an optional `ref`, `branch`, `tag` or `commit`.
-  `await loadSources(config, { configDir, filename })` fetches them and merges
-  their tasks and flows in as `<namespace>:<name>`. Pass the returned
-  `sources` to `new TaskRegistry({ sources })` so `<namespace>:<class_path>`
-  resolves in the source's folder. Fetched sources cannot load their own task
-  classes unless `allow_remote_code: true`. See
-  [Sources](configuration.md#sources).
+- **Breaking: `path` is a reserved reference namespace.** `${path.x}` used to
+  stay literal when no `path` namespace was registered. It now resolves
+  against the host config's folder, or a source's, and throws when no host
+  folder is known. Pass `hostDir` to `FlowRunner`, or use
+  `registry.useSources(loadSources(...))`. This includes options a task passes
+  to `this.call()` and `ctx.step`. A host that passes a `path` key in
+  `references` now gets an error at construction.
+- **Sources.** A `sources:` key borrows the tasks, flows and agents of other
+  projects, from a `path`, or a `github` / `git` repo pinned by `ref`,
+  `branch`, `tag`, `commit` or `release` (`latest`, `latest_beta`,
+  `previous`). `await loadSources(config, { configDir, filename })` fetches
+  them and merges their entries in as `<namespace>:<name>`, or
+  `<namespace>:<nested>:<name>` for a source's own sources. Pass the result to
+  `registry.useSources(result)`. See [Sources](configuration.md#sources).
+  - Class paths, files and `${path.x}` resolve inside the source that wrote
+    them. `${path.B:x}` reaches a nested source, and `${path.host:x}` the host
+    config's folder. `.ts`, `.js` and `.mjs` targets load as task classes,
+    `.sh` runs through bash (on Windows, bash must be on `PATH`).
+  - `flowkit-sources.lock` records the commit each git source resolved to.
+    Commit it and add `.flowkit/` to `.gitignore`. `lock: 'auto'` (default)
+    fills in missing entries, `'refresh'` re-resolves all, and `'frozen'`
+    fails on any missing or stale entry, for CI.
+  - Host config entries named `<namespace>:<name>` deep-merge over the
+    source's task or flow, with the host's values resolving in the host's
+    scope. A `path` source in `localSources` replaces a committed source on
+    one machine, with a warning on every load.
+  - Hosts adapt sources through a `profile` (manifest and lockfile names,
+    `parse`, `classPathCandidates`, `sections`, `onSourceReady`, `contextFor`,
+    `aliasConflicts`) and `hostSources` for packages installed in code.
+  - New `TaskContext.projectDir` holds the root of the source a task runs in.
+    `ShellTask` defaults `cwd` to it inside a source; hosts without sources
+    are unchanged.
+  - Source task classes can import `@db-lyon/flowkit` through a module hook
+    (Node 20.6 or later). If it cannot start, flowkit emits the warning
+    `FLOWKIT_IMPORT_HOOK_OFF`.
+  - Adding a source means trusting its authors. There is no per-source trust
+    switch; pin and commit the lockfile, and run CI with `frozen`. The GitHub
+    token (`GITHUB_TOKEN` or `gh auth token`) is sent only to github.com
+    hosts.
+- **Agent tool names.** A tool name outside `^[a-zA-Z0-9_-]{1,64}$`, such as
+  `level.place_actor` or `lib:deploy`, is shown to the model as a safe form
+  with an 8-hex hash suffix (`level_place_actor_<hash>`). Calls map back to the
+  real name. Valid names are unchanged.
 - **Fix: dynamic task imports on Windows.** The registry built a `file://C:/...`
   URL, which Node rejects, so a class path outside the project root failed to
   load on Windows. It now uses `pathToFileURL`.
