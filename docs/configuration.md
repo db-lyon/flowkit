@@ -583,9 +583,6 @@ flows:
         task: shared:scripts/bake.sh
 ```
 
-Sources are not packages. flowkit installs nothing and never runs a package
-manager.
-
 **Adding a source means trusting its authors.** A source's YAML can run any
 command through `shell`, so there is no per-source switch that would make its
 code safe to load. The control is pinning: the lockfile turns every change to
@@ -662,9 +659,9 @@ whether it was authentication, not-found or network.
 `flowkit-sources.lock` sits next to the host config and is committed. It
 records the commit each git source resolved to, so every machine and CI run
 uses the same code. Entries are keyed by the source's chain (`studio`,
-`studio:lib`) and a hash of its fetch fields (URL, pin, manifest), so changing
-where a source comes from makes its entry stale. Path and host sources have no
-entries. A host profile can rename the file with `lockfile`.
+`studio:lib`) and store a hash of its fetch fields (URL, pin, manifest), so
+changing where a source comes from makes its entry stale. Path and host
+sources have no entries, and neither do git sources nested in a local source. A host profile can rename the file with `lockfile`.
 
 | `lock` | Behavior |
 |---|---|
@@ -711,10 +708,10 @@ A prefix counts as a namespace only if it is a declared source, so
 `build:prod` stays a plain name. Run params, step-scoped options and skip sets
 from the host name identities (`shared:deploy`), not the bare names.
 
-A task runs in the scope of the step, or the `ctx.step`, `call()` or
-`resolve()` caller, that invoked it. A host built-in such as `shell` invoked
-from a source step therefore runs in the source's scope, and its own
-`this.call('x')` resolves `A:x` first.
+A task runs in the scope of whatever invoked it: a flow step, or a
+`ctx.step`, `call()` or `resolve()` call from another task. A host built-in
+such as `shell` invoked from a source step therefore runs in the source's
+scope, and its own `this.call('x')` resolves as `A:x`.
 
 ### Overrides
 
@@ -751,14 +748,15 @@ so `..` and symlinks cannot reach outside it. Dots in file names work
 (`${path.out/v1.2/app.tar.gz}`).
 
 `TaskContext.projectDir` holds the root of the source a task runs in.
-`ShellTask` uses it as the default `cwd` in a source scope. It is unset for
-tasks that run from the host config, where `cwd` stays the process's working
-directory.
+`ShellTask` uses it as the default `cwd` in a source scope. flowkit sets it
+only in a source scope; outside one, `ShellTask` ignores any `projectDir` the
+host context carries.
 
 > **Breaking: `path` is a reserved reference namespace.** `${path.x}` used to
 > stay literal when the host had no `path` namespace. It now resolves, and
 > throws when no host folder is known (pass `hostDir` to `FlowRunner`, or use
-> `registry.useSources(...)`). This also applies to options a task passes to
+> `registry.useSources(...)`). In the host config, `${path.x}` must stay inside
+the host config's folder. This also applies to options a task passes to
 > `this.call()` and `ctx.step`. A host that passes a `path` key in
 > `FlowRunnerConfig.references` gets an error at construction; rename it.
 
@@ -771,7 +769,8 @@ same name as a committed one replaces it on that machine, so
 and the lockfile entry is untouched. Every load warns, for example
 `shared: using local path ../shared instead of locked v1.5`. Local sources do
 not exist in CI or the cloud, so anything a project needs belongs in a
-committed layer. Pass `sources:` from committed layers only in `config`.
+committed layer. Keep machine-local `sources:` out of `config`; it should hold
+only the committed layers' `sources:`.
 
 ```typescript
 await loadSources(loaded.config, {
@@ -835,9 +834,10 @@ emits a process warning with code `FLOWKIT_IMPORT_HOOK_OFF` and adds a hint to
 load errors it causes. Every other import resolves the normal Node way, from
 the nearest `node_modules` above the file: the host config folder's for a
 fetched source, and the source's own tree for a `path` source. A source
-cannot bring npm dependencies of its own.
+cannot bring npm dependencies of its own; flowkit never runs a package
+manager.
 
-### Agents in sources
+### Agent tool names
 
 Agent tool names must match `^[a-zA-Z0-9_-]{1,64}$`, and identities contain
 `:`. Any other name is shown to the model in a safe form with an 8-hex hash

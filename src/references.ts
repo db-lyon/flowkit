@@ -143,7 +143,7 @@ function resolveRef(namespace: string, ref: string, ctx: ReferenceContext): unkn
     if (!ctx.paths) {
       throw new Error(
         `\${path.${ref}}: no path resolver is configured. Run through FlowRunner, and pass ` +
-          '`hostDir` (or use `registry.useSources(loadSources(...))`) so the host config folder is known.',
+          '`hostDir` (or use `registry.useSources(await loadSources(...))`) so the host config folder is known.',
       );
     }
     return ctx.paths(ref, ctx.scope);

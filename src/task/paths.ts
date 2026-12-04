@@ -54,7 +54,7 @@ export function resolvePathReference(
     if (!hostDir) {
       throw new Error(
         `${label}: the host config folder is not known. Pass \`hostDir\` to FlowRunner ` +
-          `(or use \`registry.useSources(loadSources(...))\`, which carries it).`,
+          `(or use \`registry.useSources(await loadSources(...))\`, which carries it).`,
       );
     }
     return within(path.resolve(hostDir, target), hostDir, label, `the host config folder (${hostDir})`);
