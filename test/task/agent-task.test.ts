@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { AgentTask } from '../../src/task/agent-task.js';
+import { AgentTask, safeToolName } from '../../src/task/agent-task.js';
 import { BaseTask, type TaskResult, type TaskContext } from '../../src/task/base-task.js';
 import { TaskRegistry } from '../../src/task/registry.js';
 import type { LLMProvider, LLMCompletionResponse } from '../../src/task/llm-provider.js';
@@ -481,5 +481,87 @@ describe('AgentTask', () => {
     const calls = result.data?.toolCalls as Array<{ result: string }>;
     expect(calls[0]?.result.length).toBeLessThan(40);
     expect(calls[0]?.result).toMatch(/more chars/);
+  });
+
+  describe('provider-safe tool names', () => {
+    const SAFE = /^[a-zA-Z0-9_-]{1,64}$/;
+
+    function capturing(responses: LLMCompletionResponse[]) {
+      const seen: string[][] = [];
+      let i = 0;
+      const provider: LLMProvider = {
+        async complete(req) {
+          seen.push((req.tools ?? []).map((t) => t.name));
+          return responses[Math.min(i++, responses.length - 1)]!;
+        },
+      };
+      return { provider, seen };
+    }
+
+    it('maps identities to safe names and round-trips calls to the real identity', async () => {
+      const { provider, seen } = capturing([
+        toolTurn('1', 'A_B_deploy', { n: 1 }),
+        toolTurn('2', 'level_place_actor', { n: 2 }),
+        finalTurn('done'),
+      ]);
+      const registry = new TaskRegistry()
+        .register('A:B:deploy', EchoTask as never)
+        .register('level.place_actor', EchoTask as never);
+      const result = await makeTask(
+        { prompt: 'go', tools: [{ task: 'A:B:deploy' }, { task: 'level.place_actor' }] },
+        { llm: provider, registry },
+      ).run();
+
+      expect(result.success).toBe(true);
+      expect(seen[0]).toEqual(['A_B_deploy', 'level_place_actor']);
+      for (const n of seen[0]!) expect(n).toMatch(SAFE);
+      const calls = result.data?.toolCalls as Array<{ name: string; ok: boolean }>;
+      expect(calls.map((c) => c.name)).toEqual(['A:B:deploy', 'level.place_actor']);
+      expect(calls.every((c) => c.ok)).toBe(true);
+    });
+
+    it('leaves already-valid names unchanged', () => {
+      expect(safeToolName('add')).toBe('add');
+      expect(safeToolName('a-b_C9')).toBe('a-b_C9');
+    });
+
+    it('errors when two tools map to the same safe name, before any provider call', async () => {
+      const { provider, seen } = capturing([finalTurn('x')]);
+      const result = await makeTask(
+        {
+          prompt: 'go',
+          tools: [
+            { name: 'a:b', description: 'one' },
+            { name: 'a.b', description: 'two' },
+          ],
+        },
+        { llm: provider },
+      ).run();
+      expect(result.success).toBe(false);
+      expect(result.error?.message).toContain('"a:b"');
+      expect(result.error?.message).toContain('"a.b"');
+      expect(seen).toHaveLength(0);
+    });
+
+    it('keeps a long name within 64 characters, deterministically and distinctly', () => {
+      const long = 'studio:' + 'x'.repeat(100);
+      const a = safeToolName(long);
+      expect(a).toMatch(SAFE);
+      expect(safeToolName(long)).toBe(a);
+      expect(safeToolName(long + 'y')).not.toBe(a);
+      expect(safeToolName('é'.repeat(70))).toMatch(SAFE);
+    });
+
+    it('maps agent: sub-agent tools too', async () => {
+      const { provider, seen } = capturing([toolTurn('1', 'pkg_helper', {}), finalTurn('ok')]);
+      const runAgent = vi.fn(async () => ({ success: true, data: { ok: 1 } }));
+      const result = await makeTask(
+        { prompt: 'go', tokenBudget: 1000, tools: [{ agent: 'pkg:helper' }] },
+        { llm: provider, runAgent: runAgent as never },
+      ).run();
+      expect(seen[0]).toEqual(['pkg_helper']);
+      expect(runAgent).toHaveBeenCalledWith('pkg:helper', {}, 1, expect.anything());
+      expect(result.success).toBe(true);
+    });
   });
 });
