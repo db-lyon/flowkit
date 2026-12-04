@@ -159,6 +159,40 @@ describe('nesting', () => {
     expect(loaded.config.tasks['lib:a']).toBeDefined();
   });
 
+  describe('a source overriding its nested source', () => {
+    beforeEach(() => {
+      write(path.join(tmp, 'lib', 'util', M), 'tasks:\n  deploy:\n    class_path: tasks.Deploy\n    options:\n      env: dev\n      region: eu\n');
+    });
+    const libYml = (entries: string) => write(path.join(tmp, 'lib', M), `sources:\n  util:\n    path: util\n${entries}`);
+    const load = (tasks: Record<string, unknown> = {}) =>
+      loadSources(config({ sources: { lib: { path: 'lib' } }, tasks }), { configDir: tmp, filename: M });
+
+    it('deep-merges over the nested entry in the parent scope, under the host override', async () => {
+      libYml('tasks:\n  util:deploy:\n    options:\n      env: prod\n      out: ${path.out}\n');
+      const loaded = await load();
+      expect(loaded.config.tasks['lib:util:deploy']).toEqual({
+        class_path: 'lib:util:tasks.Deploy',
+        options: { env: 'prod', region: 'eu', out: '${path.lib:out}' },
+      });
+      expect(Object.keys(loaded.config.tasks)).toEqual(['lib:util:deploy']);
+
+      const hosted = await load({ 'lib:util:deploy': { options: { env: 'host' } } });
+      expect(hosted.config.tasks['lib:util:deploy']!.options).toMatchObject({ env: 'host', region: 'eu' });
+    });
+
+    it('errors when the nested source lacks the name, listing the closest names', async () => {
+      libYml('tasks:\n  util:deplyo:\n    options: {}\n');
+      await expect(load()).rejects.toThrow(
+        'Source "lib:util" (path util): source "lib" overrides task "lib:util:deplyo", but the source defines no task "deplyo". Closest: lib:util:deploy',
+      );
+    });
+
+    it('may not override an agent', async () => {
+      libYml('agents:\n  util:helper: {}\n');
+      await expect(load()).rejects.toThrow(/source "lib" cannot override agent "lib:util:helper"/);
+    });
+  });
+
   it('rejects a nested path outside its parent source', async () => {
     write(path.join(tmp, 'lib', M), 'sources:\n  sib:\n    path: ../sib\n');
     write(path.join(tmp, 'sib', M), '{}\n');
@@ -321,6 +355,20 @@ describe('host sources', () => {
         hostSources: { a: { path: 'a' } },
       }),
     ).rejects.toThrow('Host source "a" has the same name as an entry under sources:');
+  });
+
+  it('are replaced by a local source of the same name, with a warning', async () => {
+    write(path.join(tmp, 'pkg', M), 'tasks:\n  t:\n    class_path: pkg\n');
+    write(path.join(tmp, 'checkout', M), 'tasks:\n  t:\n    class_path: local\n');
+    const loaded = await loadSources(config({}), {
+      configDir: tmp,
+      filename: M,
+      hostSources: { tripo: { path: 'pkg' } },
+      localSources: { tripo: { path: 'checkout' } },
+    });
+    expect(loaded.warnings).toEqual(['tripo: using local path checkout instead of host source pkg']);
+    expect(loaded.config.tasks['tripo:t']!.class_path).toBe('tripo:local');
+    expect(loaded.sources.tripo!.origin).toEqual({ kind: 'local', path: 'checkout' });
   });
 
   it('validate names', async () => {

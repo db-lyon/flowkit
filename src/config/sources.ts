@@ -249,14 +249,20 @@ class SourceLoader {
     for (const [name, raw] of Object.entries(local)) {
       if (name in committed) continue;
       checkName('localSources', name);
+      const def = pathOnly('Local source', name, raw);
       if (name in host) {
-        throw new Error(`Local source "${name}" has the same name as a host source`);
+        // A local path replaces a host source on this machine, like a committed one.
+        checkName('hostSources', name);
+        const replaced = pathOnly('Host source', name, host[name]);
+        this.warn(`${name}: using local path ${def.path} instead of host source ${replaced.path}`);
       }
-      out.push(this.pending(name, 'local', pathOnly('Local source', name, raw), false));
+      out.push(this.pending(name, 'local', def, false));
     }
     for (const [name, raw] of Object.entries(host)) {
       checkName('hostSources', name);
-      out.push(this.pending(name, 'host', pathOnly('Host source', name, raw), true));
+      const def = pathOnly('Host source', name, raw);
+      if (name in local) continue;
+      out.push(this.pending(name, 'host', def, true));
     }
     return out;
   }
@@ -371,9 +377,32 @@ class SourceLoader {
     for (const w of parsed.warnings ?? []) this.warn(`${name}: ${w}`);
     const cfg = parsed.config as Record<string, unknown>;
 
-    this.addEntries(name, 'tasks', cfg.tasks, rewriteTask);
-    this.addEntries(name, 'flows', cfg.flows, rewriteFlow);
-    this.addEntries(name, 'agents', cfg.agents, rewriteAgent);
+    const nestedRaw = 'sources' in cfg ? cfg.sources : rawObj.sources;
+    const nested = NestedSourcesSchema.safeParse(nestedRaw ?? {});
+    if (!nested.success) {
+      throw new Error(
+        `${label}: invalid sources: ` +
+          nested.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; '),
+      );
+    }
+    const children = new Set(Object.keys(nested.data));
+
+    // Entries named with a nested source's identity (`B:x`) override it once it has loaded.
+    const overrides: { section: Section; identity: string; def: unknown }[] = [];
+    const rewriters = { tasks: rewriteTask, flows: rewriteFlow, agents: rewriteAgent } as const;
+    for (const section of SECTIONS) {
+      const own: Record<string, unknown> = {};
+      for (const [entry, def] of Object.entries((cfg[section] ?? {}) as Record<string, unknown>)) {
+        const [ns] = splitSourceName(entry);
+        const rewritten = (rewriters[section] as (p: string, d: never) => unknown)(name, def as never);
+        if (ns !== undefined && children.has(ns)) {
+          overrides.push({ section, identity: `${name}${SOURCE_SEPARATOR}${entry}`, def: rewritten });
+        } else {
+          own[entry] = rewritten;
+        }
+      }
+      this.addEntries(name, section, own);
+    }
 
     for (const k of Object.keys(rawObj)) {
       if (ENGINE_KEYS.has(k)) continue;
@@ -400,14 +429,6 @@ class SourceLoader {
       }
     }
 
-    const nestedRaw = 'sources' in cfg ? cfg.sources : rawObj.sources;
-    const nested = NestedSourcesSchema.safeParse(nestedRaw ?? {});
-    if (!nested.success) {
-      throw new Error(
-        `${label}: invalid sources: ` +
-          nested.error.issues.map((i) => `${i.path.join('.') || '(root)'}: ${i.message}`).join('; '),
-      );
-    }
     const ancestors = [...item.ancestors, { name, key }];
     for (const [childName, childDef] of Object.entries(nested.data)) {
       await this.loadOne({
@@ -419,6 +440,12 @@ class SourceLoader {
         locked: item.locked,
         ancestors,
       });
+    }
+
+    // The parent's values were rewritten in the parent's scope, as a host override keeps the host's.
+    for (const { section, identity, def } of overrides) {
+      this.checkOverride(section, identity, `source "${name}"`);
+      this.entries[section][identity] = deepMerge(this.entries[section][identity], def);
     }
   }
 
@@ -443,16 +470,11 @@ class SourceLoader {
     return r;
   }
 
-  private addEntries(
-    name: string,
-    section: Section,
-    value: unknown,
-    rewrite: (prefix: string, def: never) => unknown,
-  ): void {
-    if (value === undefined || value === null) return;
-    for (const [entry, def] of Object.entries(value as Record<string, unknown>)) {
+  /** Add a source's own (already rewritten) entries under their identities. */
+  private addEntries(name: string, section: Section, own: Record<string, unknown>): void {
+    for (const [entry, def] of Object.entries(own)) {
       const identity = `${name}${SOURCE_SEPARATOR}${entry}`;
-      this.entries[section][identity] = rewrite(name, def as never);
+      this.entries[section][identity] = def;
       this.owners.set(`${section}\u0000${identity}`, name);
     }
   }
@@ -476,28 +498,35 @@ class SourceLoader {
         merged[key] = hostDef;
         continue;
       }
-      const owner = this.longestSource(key);
-      const label = this.labels.get(owner) ?? `Source "${owner}"`;
-      const local = key.slice(owner.length + 1);
-      if (section === 'agents') {
-        throw new Error(
-          `${label}: the host config cannot override agent "${key}"; give the host agent a name without a source prefix`,
-        );
-      }
-      if (!(key in this.entries[section])) {
-        const singular = section.slice(0, -1);
-        const names = Object.keys(this.entries[section])
-          .filter((id) => this.owners.get(`${section}\u0000${id}`) === owner)
-          .map((id) => id.slice(owner.length + 1));
-        const near = closest(local, names);
-        throw new Error(
-          `${label}: the host config overrides ${singular} "${key}", but the source defines no ${singular} "${local}". ` +
-            (near.length ? `Closest: ${near.map((n) => `${owner}:${n}`).join(', ')}` : `It defines no ${section}.`),
-        );
-      }
+      this.checkOverride(section, key, 'the host config');
       merged[key] = deepMerge(merged[key], hostPaths(hostDef, declared));
     }
     return merged;
+  }
+
+  /**
+   * An entry named with a source's identity must name one that source
+   * defines, and agents cannot be overridden. `by` is who wrote the entry.
+   */
+  private checkOverride(section: Section, identity: string, by: string): void {
+    const owner = this.longestSource(identity);
+    const label = this.labels.get(owner) ?? `Source "${owner}"`;
+    const local = identity.slice(owner.length + 1);
+    if (section === 'agents') {
+      throw new Error(
+        `${label}: ${by} cannot override agent "${identity}"; give the agent a name without a source prefix`,
+      );
+    }
+    if (identity in this.entries[section]) return;
+    const singular = section.slice(0, -1);
+    const names = Object.keys(this.entries[section])
+      .filter((id) => this.owners.get(`${section}\u0000${id}`) === owner)
+      .map((id) => id.slice(owner.length + 1));
+    const near = closest(local, names);
+    throw new Error(
+      `${label}: ${by} overrides ${singular} "${identity}", but the source defines no ${singular} "${local}". ` +
+        (near.length ? `Closest: ${near.map((n) => `${owner}:${n}`).join(', ')}` : `It defines no ${section}.`),
+    );
   }
 
   /** The longest loaded source name that prefixes `name`. */
