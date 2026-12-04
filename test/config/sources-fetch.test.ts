@@ -194,6 +194,39 @@ describe('ref resolution', () => {
   });
 });
 
+describe('host repository isolation', () => {
+  it('ignores the local config of a git repo that contains the cache', async () => {
+    const remote = makeRepo(path.join(tmp, 'remote'));
+    const c1 = commit(remote, 'a.txt', 'one');
+    // The host project is a git repo; the cache lives inside it, as by default.
+    const host = makeRepo(path.join(tmp, 'host'));
+    const hostCache = path.join(host, '.flowkit', 'sources');
+    // A local rewrite that would send every fetch to a place with nothing.
+    git(host, 'config', `url.${url(path.join(tmp, 'nowhere'))}/.insteadOf`, url(tmp) + '/');
+    git(host, 'config', 'http.extraHeader', 'Authorization: Basic HOSTSECRET');
+    expect(git(host, 'config', '--get-regexp', 'insteadof')).toContain('nowhere');
+
+    const hctx: FetchContext = { ...ctx, cacheDir: hostCache };
+    const def: SourceDefinition = { git: url(remote), branch: 'main' };
+    const r = await resolveSource(def, ['x'], hctx);
+    expect(r.commit).toBe(c1);
+    expect(fs.readFileSync(path.join(r.dir, 'a.txt'), 'utf8')).toBe('one');
+  });
+
+  it('sets GIT_CEILING_DIRECTORIES to the cache parent on every git call', async () => {
+    const remote = makeRepo(path.join(tmp, 'remote'));
+    commit(remote, 'a.txt', 'one');
+    const ceilings: Array<string | undefined> = [];
+    const spy: SpawnFn = (cmd, args, o) => {
+      if (cmd === 'git') ceilings.push(o.env.GIT_CEILING_DIRECTORIES);
+      return defaultSpawn(cmd, args, o);
+    };
+    await resolveSource({ git: url(remote) }, ['x'], { ...ctx, spawn: spy });
+    expect(ceilings.length).toBeGreaterThan(2);
+    for (const c of ceilings) expect(path.resolve(c!)).toBe(fs.realpathSync(tmp));
+  });
+});
+
 describe('filesystem errors', () => {
   it('wrap a cache folder that cannot be created in a source error', async () => {
     const repo = makeRepo(path.join(tmp, 'repo'));

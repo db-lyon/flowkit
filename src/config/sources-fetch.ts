@@ -151,6 +151,18 @@ function isGithubHost(url: string): boolean {
 
 async function gitEnv(ctx: FetchContext, url: string): Promise<NodeJS.ProcessEnv> {
   const env: NodeJS.ProcessEnv = { ...(ctx.env ?? process.env), GIT_TERMINAL_PROMPT: '0' };
+  // The cache usually sits inside the host's work tree. Stop repository
+  // discovery at the cache's parent so git never reads the host repo's local
+  // config (an actions/checkout Authorization header, insteadOf rules, ...).
+  const parent = path.dirname(path.resolve(ctx.cacheDir));
+  let ceiling = parent;
+  try {
+    ceiling = fs.realpathSync(parent);
+  } catch {
+    // Not created yet; the plain path is the best we have.
+  }
+  const existing = env.GIT_CEILING_DIRECTORIES;
+  env.GIT_CEILING_DIRECTORIES = existing ? `${ceiling}${path.delimiter}${existing}` : ceiling;
   const token = await getToken(ctx);
   // The header goes only to github.com, so a token never reaches another git host.
   if (token && isGithubHost(url)) {
