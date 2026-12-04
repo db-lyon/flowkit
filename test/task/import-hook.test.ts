@@ -62,8 +62,40 @@ export default class Hello extends BaseTask {
       const result = await task.run();
       console.log(JSON.stringify({ ok: result.success, same: result.data?.same }));
     `);
-    expect(r.status).toBe(0);
-    expect(JSON.parse(r.out)).toEqual({ ok: true, same: true });
+    expect(r.status, r.err).toBe(0);
+    expect(JSON.parse(r.out), r.err).toEqual({ ok: true, same: true });
+  });
+
+  it('matches a source reached through a symlink or junction', () => {
+    const link = path.join(work, 'linked-source');
+    fs.symlinkSync(source, link, 'junction');
+    const r = runNode(`
+      import { TaskRegistry } from ${JSON.stringify(dist2)};
+      globalThis.__registry = TaskRegistry;
+      const registry = new TaskRegistry();
+      registry.useSources({ sources: { A: { root: ${JSON.stringify(link)}, boundary: ${JSON.stringify(link)} } } });
+      const task = await registry.create('A:hello.mjs', {}, {});
+      const result = await task.run();
+      console.log(JSON.stringify({ ok: result.success, same: result.data?.same }));
+    `);
+    expect(r.status, r.err).toBe(0);
+    expect(JSON.parse(r.out), r.err).toEqual({ ok: true, same: true });
+  });
+
+  it('warns instead of throwing when the boundary list outgrows the hook buffer', () => {
+    const r = runNode(`
+      import { TaskRegistry } from ${JSON.stringify(dist2)};
+      const registry = new TaskRegistry();
+      registry.useSources({ sources: { A: { root: ${JSON.stringify(source)} } } });
+      const many = {};
+      for (let i = 0; i < 4000; i++) many['S' + i] = { root: ${JSON.stringify(work)} + '/' + 'x'.repeat(100) + i };
+      let threw = false;
+      try { registry.useSources({ sources: many }); } catch { threw = true; }
+      console.log(JSON.stringify({ threw }));
+    `);
+    expect(r.status, r.err).toBe(0);
+    expect(JSON.parse(r.out), r.err).toEqual({ threw: false });
+    expect(r.err).toContain('FLOWKIT_IMPORT_HOOK_OFF');
   });
 
   it('does not answer for files outside every source boundary', () => {
@@ -75,7 +107,7 @@ export default class Hello extends BaseTask {
       try { await import(pathToFileURL(${JSON.stringify(path.join(stranger, 'hello.mjs'))}).href); console.log('resolved'); }
       catch (e) { console.log('failed:' + e.code); }
     `);
-    expect(r.out).toBe('failed:ERR_MODULE_NOT_FOUND');
+    expect(r.out, r.err).toBe('failed:ERR_MODULE_NOT_FOUND');
   });
 
   it('picks up sources loaded after the first registration', () => {
@@ -91,8 +123,8 @@ export default class Hello extends BaseTask {
       const task = await second.create('B:hello.mjs', {}, {});
       console.log(JSON.stringify({ ok: (await task.run()).success }));
     `);
-    expect(r.status).toBe(0);
-    expect(JSON.parse(r.out)).toEqual({ ok: true });
+    expect(r.status, r.err).toBe(0);
+    expect(JSON.parse(r.out), r.err).toEqual({ ok: true });
   });
 
   it('is not registered for a host without sources', () => {
@@ -101,6 +133,6 @@ export default class Hello extends BaseTask {
       new TaskRegistry().useSources({ sources: {} });
       console.log('done');
     `);
-    expect(r.out).toBe('done');
+    expect(r.out, r.err).toBe('done');
   });
 });

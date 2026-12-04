@@ -16,6 +16,8 @@ const CAPACITY = 256 * 1024;
 const boundaries = new Set<string>();
 let shared: SharedArrayBuffer | undefined;
 let attempted = false;
+let warned = false;
+let failure: string | undefined;
 
 function ownPackage(): { name: string; root: string; exports: Record<string, unknown> } | undefined {
   try {
@@ -47,25 +49,26 @@ function exportTargets(): Record<string, string> | undefined {
   return out;
 }
 
-function boundaryUrls(): string[] {
-  return [...boundaries].map((b) => pathToFileURL(b).href);
-}
-
 /**
  * Make `@db-lyon/flowkit` imports from files under `folders` resolve to this
  * copy. Registers the hook on the first call; later calls add folders.
  * Returns whether the hook is active.
  */
 export function useSourceImportHook(folders: Iterable<string>): boolean {
-  let added = false;
+  // Node's resolver reports real paths in `parentURL`, so a boundary behind a
+  // symlink, junction or 8.3 short name is stored under both spellings.
+  const next = new Set(boundaries);
   for (const f of folders) {
     const abs = path.resolve(f);
-    if (!boundaries.has(abs)) {
-      boundaries.add(abs);
-      added = true;
+    next.add(abs);
+    try {
+      next.add(fs.realpathSync.native(abs));
+    } catch {
+      // Not on disk (yet): the plain path is all there is.
     }
   }
-  if (boundaries.size === 0) return false;
+  if (next.size === 0) return false;
+  const added = next.size !== boundaries.size;
 
   if (!attempted) {
     attempted = true;
@@ -76,9 +79,12 @@ export function useSourceImportHook(folders: Iterable<string>): boolean {
         register?: typeof nodeModule.register;
         registerHooks?: (hooks: { resolve: typeof hookResolve }) => unknown;
       };
-      if (!specifiers || !fs.existsSync(fileURLToPath(loader))) return false;
+      if (!specifiers || !fs.existsSync(fileURLToPath(loader))) {
+        failure = 'the loader file is missing next to the flowkit build';
+        return warnOff();
+      }
       const buffer = new SharedArrayBuffer(8 + CAPACITY);
-      publish(buffer);
+      publish(buffer, next);
       const data = { specifiers, shared: buffer };
       // FLOWKIT_IMPORT_HOOK=register forces the `register` path, so tests can cover Node 20.6-22.14 behaviour.
       const legacy = process.env.FLOWKIT_IMPORT_HOOK === 'register';
@@ -89,21 +95,59 @@ export function useSourceImportHook(folders: Iterable<string>): boolean {
       } else if (typeof mod.register === 'function') {
         mod.register(loader, { parentURL: import.meta.url, data });
       } else {
-        return false;
+        failure = `this Node (${process.version}) has neither module.registerHooks nor module.register`;
+        return warnOff();
       }
+      next.forEach((b) => boundaries.add(b));
       shared = buffer;
       return true;
-    } catch {
-      return false;
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+      return warnOff();
     }
   }
-  if (shared && added) publish(shared);
+  if (shared && added) {
+    try {
+      publish(shared, next);
+      next.forEach((b) => boundaries.add(b));
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+      return warnOff();
+    }
+  }
   return shared !== undefined;
 }
 
+/**
+ * Why the hook is not answering `@db-lyon/flowkit` for source files, or
+ * undefined while it is (or was never needed).
+ */
+export function importHookFailure(): string | undefined {
+  return shared === undefined || failure !== undefined ? failure : undefined;
+}
+
+/** The warning text and the hint added to source load errors. */
+export const IMPORT_HOOK_HINT =
+  'flowkit could not register its import hook, so a source file that imports "@db-lyon/flowkit" ' +
+  'may resolve to a different copy of flowkit (for example one in the host\'s node_modules) and its ' +
+  'task classes will not be recognised as BaseTask';
+
+function warnOff(): false {
+  // Running from TypeScript source (a test runner) has no built loader: stay quiet.
+  if (!warned && !import.meta.url.endsWith('.ts')) {
+    warned = true;
+    process.emitWarning(`${IMPORT_HOOK_HINT}. Reason: ${failure}`, {
+      code: 'FLOWKIT_IMPORT_HOOK_OFF',
+    });
+  }
+  return false;
+}
+
 /** Write the boundary list into the shared buffer the hook reads (seqlock). */
-function publish(buffer: SharedArrayBuffer): void {
-  const json = new TextEncoder().encode(JSON.stringify(boundaryUrls()));
+function publish(buffer: SharedArrayBuffer, folders: Set<string>): void {
+  const json = new TextEncoder().encode(
+    JSON.stringify([...folders].map((b) => pathToFileURL(b).href)),
+  );
   if (json.length > CAPACITY) {
     throw new Error(`Too many source boundaries for the import hook (${json.length} bytes)`);
   }

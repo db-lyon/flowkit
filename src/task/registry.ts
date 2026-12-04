@@ -21,7 +21,7 @@ import {
 } from './names.js';
 import { shellScriptTask } from './shell-task.js';
 import { resolvePathReference } from './paths.js';
-import { useSourceImportHook } from './import-hook.js';
+import { IMPORT_HOOK_HINT, importHookFailure, useSourceImportHook } from './import-hook.js';
 
 export type TaskConstructor = new (
   ctx: TaskContext,
@@ -330,7 +330,13 @@ export class TaskRegistry {
       return await this.loadDynamic(name, file, exportName);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      throw new Error(`${label}: cannot load task "${name}": ${msg}`, { cause: err });
+      const reason = importHookFailure();
+      const hint =
+        reason !== undefined &&
+        (msg.includes('@db-lyon/flowkit') || msg.includes('does not extend BaseTask'))
+          ? `\n  Hint: ${IMPORT_HOOK_HINT}. Reason: ${reason}`
+          : '';
+      throw new Error(`${label}: cannot load task "${name}": ${msg}${hint}`, { cause: err });
     }
   }
 
