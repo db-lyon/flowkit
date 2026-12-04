@@ -8,8 +8,8 @@
   folder is known. Pass `hostDir` to `FlowRunner`, or use
   `registry.useSources(await loadSources(...))`. In the host config,
   `${path.x}` must stay inside the host config's folder. This includes options
-  a task passes to `this.call()` and `ctx.step`. A host that passes a `path` key in
-  `references` now gets an error at construction.
+  a task passes to `this.call()` and `ctx.step`. A host that passes a `path`
+  key in `references` now gets an error at construction.
 - **Sources.** A `sources:` key borrows the tasks, flows and agents of other
   projects, from a `path`, or a `github` / `git` repo pinned by `ref`,
   `branch`, `tag`, `commit` or `release` (`latest`, `latest_beta`,
@@ -23,8 +23,8 @@
     `.sh` runs through bash (on Windows, bash must be on `PATH`).
   - `flowkit-sources.lock` records the commit each git source resolved to.
     Commit it and add `.flowkit/` to `.gitignore`. `lock: 'auto'` (default)
-    resolves missing or stale entries, `'refresh'` re-resolves all, and `'frozen'`
-    fails on any missing or stale entry, for CI.
+    resolves missing or stale entries, `'refresh'` re-resolves all, and
+    `'frozen'` fails on any missing or stale entry, for CI.
   - Host config entries named `<namespace>:<name>` deep-merge over the
     source's task or flow, with the host's values resolving in the host's
     scope. A `path` source in `localSources` replaces a committed source on

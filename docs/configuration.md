@@ -661,7 +661,8 @@ records the commit each git source resolved to, so every machine and CI run
 uses the same code. Entries are keyed by the source's chain (`studio`,
 `studio:lib`) and store a hash of its fetch fields (URL, pin, manifest), so
 changing where a source comes from makes its entry stale. Path and host
-sources have no entries, and neither do git sources nested in a local source. A host profile can rename the file with `lockfile`.
+sources have no entries, and neither do git sources nested in a local source.
+A host profile can rename the file with `lockfile`.
 
 | `lock` | Behavior |
 |---|---|
@@ -756,7 +757,7 @@ host context carries.
 > stay literal when the host had no `path` namespace. It now resolves, and
 > throws when no host folder is known (pass `hostDir` to `FlowRunner`, or use
 > `registry.useSources(...)`). In the host config, `${path.x}` must stay inside
-the host config's folder. This also applies to options a task passes to
+> the host config's folder. This also applies to options a task passes to
 > `this.call()` and `ctx.step`. A host that passes a `path` key in
 > `FlowRunnerConfig.references` gets an error at construction; rename it.
 
@@ -769,8 +770,7 @@ same name as a committed one replaces it on that machine, so
 and the lockfile entry is untouched. Every load warns, for example
 `shared: using local path ../shared instead of locked v1.5`. Local sources do
 not exist in CI or the cloud, so anything a project needs belongs in a
-committed layer. Keep machine-local `sources:` out of `config`; it should hold
-only the committed layers' `sources:`.
+committed layer. Keep machine-local `sources:` out of `config`.
 
 ```typescript
 await loadSources(loaded.config, {
