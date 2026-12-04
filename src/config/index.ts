@@ -39,7 +39,6 @@ export type {
   EngineConfig,
 } from './schema.js';
 export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './sources.js';
-export type { ResolvedSource } from './sources.js';
 export type {
   SourceProfile,
   SourceOrigin,

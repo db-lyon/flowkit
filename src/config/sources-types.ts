@@ -1,4 +1,5 @@
 import type { EngineConfig } from './schema.js';
+import type { Logger } from '../logger.js';
 
 /** Where a loaded source came from. */
 export type SourceOrigin =
@@ -87,6 +88,12 @@ export interface SourceProfile {
   onSourceReady?: (source: LoadedSource) => void | Promise<void>;
   /** Values merged into the `TaskContext` of every task that runs in that source. */
   contextFor?: (source: LoadedSource) => Record<string, unknown> | undefined;
+  /**
+   * What happens when an alias matches another alias, a config name or a task
+   * registered in code. `error` (default) fails the load; `first-wins` keeps
+   * the earlier name and drops the later alias with a warning.
+   */
+  aliasConflicts?: 'error' | 'first-wins';
 }
 
 /** How `loadSources` treats the lockfile. */
@@ -104,6 +111,18 @@ export interface LoadSourcesOptions {
   lock?: LockMode;
   /** Where fetched sources are kept. Default: `<configDir>/.flowkit/sources`. */
   cacheDir?: string;
+  /**
+   * The host config's filename. A source's manifest defaults to
+   * `profile.manifest`, then this.
+   */
+  filename?: string;
+  /**
+   * Names of tasks the host registers in code (e.g. `registry.listRegistered()`).
+   * An alias matching one is a conflict.
+   */
+  registeredTasks?: Iterable<string>;
+  /** Receives each warning as it is also added to `LoadedSources.warnings`. */
+  logger?: Logger;
 }
 
 /** The result of `loadSources`. */
@@ -114,6 +133,11 @@ export interface LoadedSources<T = unknown> {
   sources: Record<string, LoadedSource>;
   /** Alias name to identity. */
   aliases: Record<string, string>;
+  /**
+   * What `profile.sections` handlers returned, by manifest key, with every
+   * source's entries merged into one map.
+   */
+  sections: Record<string, Record<string, unknown>>;
   /** Non-fatal problems, each naming its source. */
   warnings: string[];
 }

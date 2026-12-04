@@ -55,13 +55,13 @@ export interface TaskRegistryOptions {
    */
   baseDir?: string;
   /**
-   * Sources a `<ns>:<class_path>` is resolved in, keyed by namespace — usually
-   * `loadSources(...).sources`. The class path is looked up under the source's
-   * `dir` when `allowRemoteCode` is set; otherwise, or when no file is there,
-   * it falls back to the same class path without the namespace, so a source
-   * may name tasks the host registered.
+   * Sources a `<source>:<class_path>` is resolved in, keyed by source name
+   * (`studio`, `studio:lib`) — usually `loadSources(...).sources`. The class
+   * path is looked up under the longest matching source's `root`; when no
+   * file is there, it falls back to the same class path without the prefix,
+   * so a source may name tasks the host registered.
    */
-  sources?: Record<string, { dir: string; allowRemoteCode: boolean }>;
+  sources?: Record<string, { root: string }>;
 }
 
 export class TaskRegistry {
@@ -114,19 +114,18 @@ export class TaskRegistry {
       this.classPathMap.get(classPathOrName) ?? this.nameMap.get(classPathOrName);
     if (builtin) return builtin;
 
-    const [ns, rest] = splitSourceName(classPathOrName);
+    const [ns] = splitSourceName(classPathOrName);
     if (ns !== undefined) {
-      const source = this.sources[ns];
-      if (!source) {
+      const name = this.sourceFor(classPathOrName);
+      if (name === undefined) {
         throw new Error(
           `Cannot resolve task "${classPathOrName}": no source named "${ns}". ` +
             `Known sources: ${Object.keys(this.sources).join(', ') || '(none)'}`,
         );
       }
-      if (source.allowRemoteCode) {
-        const found = this.classPathToCandidates(rest, source.dir).find((c) => fs.existsSync(c));
-        if (found) return this.loadDynamic(classPathOrName, found);
-      }
+      const rest = classPathOrName.slice(name.length + 1);
+      const found = this.classPathToCandidates(rest, this.sources[name]!.root).find((c) => fs.existsSync(c));
+      if (found) return this.loadDynamic(classPathOrName, found);
       return this.resolve(rest);
     }
 
@@ -228,6 +227,15 @@ export class TaskRegistry {
     return [...new Set([...this.nameMap.keys(), ...this.classPathMap.keys()])];
   }
 
+  /** The longest source name that prefixes `name` (`a:b` for `a:b:tasks.X`). */
+  private sourceFor(name: string): string | undefined {
+    let best: string | undefined;
+    for (const s of Object.keys(this.sources)) {
+      if (name.startsWith(`${s}:`) && s.length > (best?.length ?? 0)) best = s;
+    }
+    return best;
+  }
+
   // ---------------------------------------------------------------------------
   // Dynamic loading — class_path treated as a dotted file path
   // ---------------------------------------------------------------------------
@@ -255,7 +263,7 @@ export class TaskRegistry {
 
     const mod = await import(pathToFileURL(resolvedPath).href);
 
-    const baseName = path.basename(splitSourceName(classPath)[1].replace(/\./g, '/'));
+    const baseName = path.basename(classPath.replace(/\./g, '/').replace(/^.*:/, ''));
     const TaskClass = mod.default ?? mod[baseName];
 
     if (!TaskClass) {

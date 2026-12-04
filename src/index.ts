@@ -39,7 +39,6 @@ export type {
 } from './config/schema.js';
 export { loadConfig, loadRawYaml, findConfigFile } from './config/loader.js';
 export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './config/sources.js';
-export type { ResolvedSource } from './config/sources.js';
 export type {
   SourceProfile,
   SourceOrigin,

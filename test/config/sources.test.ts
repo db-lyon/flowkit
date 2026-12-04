@@ -10,7 +10,7 @@ import { FlowRunner } from '../../src/flow/runner.js';
 import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 
 const SHA = 'a'.repeat(40);
-const baseTaskUrl =pathToFileURL(path.resolve('src/task/base-task.ts')).href;
+const baseTaskUrl = pathToFileURL(path.resolve('src/task/base-task.ts')).href;
 
 const SOURCE_YML = `
 tasks:
@@ -123,6 +123,7 @@ describe('sources schema', () => {
 
   it('no longer has filename or allow_remote_code', () => {
     const r = SourceDefinitionSchema.safeParse({ path: 'a', filename: 'x.yml', allow_remote_code: true });
+    expect(r.success).toBe(true);
     expect(r.success && 'filename' in r.data).toBe(false);
     expect(r.success && 'allow_remote_code' in r.data).toBe(false);
   });
@@ -161,7 +162,13 @@ describe('loadSources', () => {
       filename: 'pipeline.yml',
     });
 
-    expect(sources.lib).toMatchObject({ dir: path.join(tmp, 'lib'), allowRemoteCode: true });
+    expect(sources.lib).toMatchObject({
+      name: 'lib',
+      chain: ['lib'],
+      root: path.join(tmp, 'lib'),
+      boundary: path.join(tmp, 'lib'),
+      origin: { kind: 'path', path: 'lib' },
+    });
     expect(merged.tasks['lib:greet']).toMatchObject({
       class_path: 'lib:tasks.Greet',
       options: { who: 'host' },
@@ -210,13 +217,13 @@ describe('loadSources', () => {
     const opts = { configDir: tmp, filename: 'pipeline.yml', cacheDir: path.join(tmp, 'cache') };
 
     const first = await loadSources(config, opts);
-    expect(first.sources.lib!.allowRemoteCode).toBe(false);
-    expect(fs.existsSync(path.join(first.sources.lib!.dir, 'pipeline.yml'))).toBe(true);
+    expect(first.sources.lib!.origin.kind).toBe('git');
+    expect(fs.existsSync(path.join(first.sources.lib!.root, 'pipeline.yml'))).toBe(true);
     expect(first.config.flows['lib:hello']).toBeDefined();
 
     fs.rmSync(repo, { recursive: true, force: true });
     const second = await loadSources(config, opts);
-    expect(second.sources.lib!.dir).toBe(first.sources.lib!.dir);
+    expect(second.sources.lib!.root).toBe(first.sources.lib!.root);
   });
 
   it('names the source and ref when a fetch fails', async () => {
@@ -225,15 +232,34 @@ describe('loadSources', () => {
     });
     await expect(
       loadSources(config, { configDir: tmp, filename: 'pipeline.yml' }),
-    ).rejects.toThrow(/Source "lib": could not fetch refs\/heads\/main/);
+    ).rejects.toThrow(/Source "lib" \(file:.*, branch main\)/);
   });
 });
 
 describe('registry sources', () => {
-  it('without allowRemoteCode, falls back to what the host registered', async () => {
+  it('loads a class path from the source root', async () => {
     writeSource(path.join(tmp, 'lib'));
     const registry = new TaskRegistry({
-      sources: { lib: { dir: path.join(tmp, 'lib'), allowRemoteCode: false } },
+      sources: { lib: { root: path.join(tmp, 'lib') } },
+    }).registerClassPath('tasks.Echo', HostEcho);
+
+    const task = await registry.create('lib:tasks.Echo', {}, {});
+    expect(task.taskName).toBe('echo');
+  });
+
+  it('picks the longest matching source for a nested class path', async () => {
+    writeSource(path.join(tmp, 'lib', 'util'));
+    const registry = new TaskRegistry({
+      sources: { lib: { root: path.join(tmp, 'lib') }, 'lib:util': { root: path.join(tmp, 'lib', 'util') } },
+    });
+    const task = await registry.create('lib:util:tasks.Greet', {}, { who: 'x' });
+    expect(task.taskName).toBe('greet');
+  });
+
+  it('falls back to what the host registered when the source has no such file', async () => {
+    fs.mkdirSync(path.join(tmp, 'lib'));
+    const registry = new TaskRegistry({
+      sources: { lib: { root: path.join(tmp, 'lib') } },
     }).registerClassPath('tasks.Echo', HostEcho);
 
     const task = await registry.create('lib:tasks.Echo', {}, {});
