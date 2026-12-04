@@ -225,7 +225,7 @@ export class TaskRegistry {
       if (!fs.existsSync(file)) {
         throw new Error(`${label}: cannot resolve task "${name}": no file ${file}`);
       }
-      return this.loadDynamic(name, file, path.basename(target, ext));
+      return this.loadInSource(label, name, file, path.basename(target, ext));
     }
 
     const registered = this.nameMap.get(target);
@@ -237,7 +237,7 @@ export class TaskRegistry {
     );
     const found = candidates.find((c) => fs.existsSync(c));
     if (found) {
-      return this.loadDynamic(name, this.fileIn(src, path.relative(src.root, found), label));
+      return this.loadInSource(label, name, this.fileIn(src, path.relative(src.root, found), label));
     }
 
     const other = path.extname(target);
@@ -253,6 +253,21 @@ export class TaskRegistry {
         `and no class file was found in the source. Searched:\n` +
         candidates.map((c) => `  - ${c}`).join('\n'),
     );
+  }
+
+  /** Load a class file found in a source; any failure names the source. */
+  private async loadInSource(
+    label: string,
+    name: string,
+    file: string,
+    exportName?: string,
+  ): Promise<TaskConstructor> {
+    try {
+      return await this.loadDynamic(name, file, exportName);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      throw new Error(`${label}: cannot load task "${name}": ${msg}`, { cause: err });
+    }
   }
 
   /** `relPath` under a source root, boundary-checked when the source can check it. */

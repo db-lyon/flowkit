@@ -9,6 +9,7 @@ import { TaskRegistry } from '../../src/task/registry.js';
 import { FlowRunner } from '../../src/flow/runner.js';
 import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 import { findSourceFallbacks, resolveName, sourceScope } from '../../src/task/names.js';
+import type { LLMProvider } from '../../src/task/llm-provider.js';
 
 const M = 'flowkit.yml';
 const baseTaskUrl = pathToFileURL(path.resolve('src/task/base-task.ts')).href;
@@ -101,6 +102,8 @@ tasks:
     class_path: tasks/Release
   fanout:
     class_path: tasks.Fanout
+  tidy:
+    class_path: tasks.Tidy
 flows:
   ship:
     rollback_on_failure: true
@@ -131,6 +134,27 @@ flows:
     steps:
       1:
         flow: util:go
+  hooked:
+    steps:
+      1:
+        task: deploy
+    finally:
+      - task: tidy
+agents:
+  helper:
+    system: HELPER
+    budget:
+      tokenBudget: 100000
+    tools:
+      - name: undo
+        task: undeploy
+      - name: sub
+        agent: worker
+  worker:
+    system: WORKER
+    tools:
+      - name: tidy
+        task: tidy
 `;
 
 const UTIL_YML = `
@@ -138,6 +162,8 @@ tasks:
   deploy:
     class_path: tasks.Deploy
     description: Deploy from util
+  relay:
+    class_path: tasks.Relay
 flows:
   go:
     description: Util's flow
@@ -161,10 +187,41 @@ function writeLib(): void {
   );
   write(
     path.join(lib, 'tasks', 'Fanout.ts'),
-    taskFile('Fanout', `const r = await this.step('deploy'); return { success: r.success, data: { got: r.data } };`),
+    taskFile('Fanout', `const r = await this.step('deploy'); return { success: r.success, data: { got: r.data } };`).replace(
+      'get taskName()',
+      `static expand() { return [{ task: 'deploy' }]; }\n  get taskName()`,
+    ),
   );
+  write(path.join(lib, 'tasks', 'Tidy.ts'), taskFile('Tidy', `return this.call('undeploy');`));
   write(path.join(lib, 'util', M), UTIL_YML);
   write(path.join(lib, 'util', 'tasks', 'Deploy.ts'), taskFile('Deploy', `return { success: true, data: { who: 'util' } };`));
+  write(
+    path.join(lib, 'util', 'tasks', 'Relay.ts'),
+    taskFile('Relay', `const r = await this.call('deploy'); return { success: r.success, data: { got: r.data } };`),
+  );
+}
+
+/** HELPER calls `undo` and `sub` once; WORKER calls `tidy` once; then each stops. */
+function agentProvider(): LLMProvider {
+  const counts: Record<string, number> = {};
+  return {
+    async complete(req) {
+      const sys = req.system ?? '';
+      const n = (counts[sys] = (counts[sys] ?? 0) + 1);
+      if (n > 1) return { text: 'done', finishReason: 'stop' };
+      if (sys.includes('HELPER')) {
+        return {
+          text: '',
+          finishReason: 'tool_use',
+          toolCalls: [
+            { id: '1', name: 'undo', arguments: {} },
+            { id: '2', name: 'sub', arguments: { prompt: 'go' } },
+          ],
+        };
+      }
+      return { text: '', finishReason: 'tool_use', toolCalls: [{ id: '1', name: 'tidy', arguments: {} }] };
+    },
+  };
 }
 
 async function libRunner(aliases?: Record<string, string>) {
@@ -180,8 +237,9 @@ async function libRunner(aliases?: Record<string, string>) {
   const runner = new FlowRunner({
     tasks: loaded.config.tasks,
     flows: loaded.config.flows,
+    agents: loaded.config.agents,
     registry,
-    context: {},
+    context: { llm: agentProvider() },
   });
   return { runner, registry, loaded };
 }
@@ -232,6 +290,22 @@ describe('scoped class paths', () => {
     expect((err as Error).message).toContain(path.join(tmp, 'a', 'tasks', 'Foo.ts'));
     expect((err as Error).message).toContain(path.join(tmp, 'a', 'tasks', 'Foo', 'index.js'));
     expect((err as Error).message).not.toContain(path.join(tmp, 'tasks', 'Foo.ts') + '\n');
+  });
+
+  it('names the source when a class file it found fails to load', async () => {
+    write(path.join(tmp, 'a', 'tasks', 'Plain.ts'), `export default class Plain {}`);
+    write(path.join(tmp, 'a', 'tasks', 'Throws.ts'), `throw new Error('import blew up');`);
+    write(path.join(tmp, 'a', 'gen.ts'), `export const nothing = 1;`);
+    const registry = new TaskRegistry({ sources: { a: { root: path.join(tmp, 'a') } } });
+    await expect(registry.resolve('a:tasks.Plain')).rejects.toThrow(
+      /^Source "a" \(.*\): cannot load task "a:tasks\.Plain": .*does not extend BaseTask/,
+    );
+    await expect(registry.resolve('a:tasks.Throws')).rejects.toThrow(
+      /^Source "a" \(.*\): cannot load task "a:tasks\.Throws": import blew up/,
+    );
+    await expect(registry.resolve('a:gen.ts')).rejects.toThrow(
+      /^Source "a" \(.*\): cannot load task "a:gen\.ts": .*does not export a default class/,
+    );
   });
 
   it('uses the profile classPathCandidates', async () => {
@@ -318,6 +392,35 @@ describe('names from code resolve in the caller scope', () => {
     expect(res.rollback).toMatchObject({ attempted: 1, succeeded: 1 });
     expect(undo()).toEqual(['lib']);
     expect(res.steps[0]!.result!.rollback).toEqual({ taskName: 'undeploy', payload: { id: 1 }, scope: 'lib' });
+  });
+
+  it("this.call inside a nested A:B source resolves in A:B", async () => {
+    const { runner } = await libRunner();
+    expect((await runner.runTask('lib:util:relay')).data).toEqual({ got: { who: 'util' } });
+  });
+
+  it('hook steps in a source flow run in the source', async () => {
+    const { runner } = await libRunner();
+    const res = await runner.run({ flowName: 'lib:hooked' });
+    expect(res.success).toBe(true);
+    expect(res.hookErrors).toBeUndefined();
+    // finally: tidy → this.call('undeploy') → lib:undeploy, not the host's undeploy.
+    expect(undo()).toEqual(['lib']);
+  });
+
+  it("a source agent's task tools and sub-agents run in the source", async () => {
+    const { runner } = await libRunner();
+    const r = await runner.runTask('lib:helper', { prompt: 'go' });
+    expect(r.error?.message).toBeUndefined();
+    expect(r.success).toBe(true);
+    // undo → lib:undeploy; sub → lib:worker → tidy → this.call('undeploy') → lib:undeploy.
+    expect(undo()).toEqual(['lib', 'lib']);
+  });
+
+  it("plan-mode composite expansion names children in the composite's scope", async () => {
+    const { runner } = await libRunner();
+    const plan = await runner.run({ flowName: 'lib:fan', plan: true, expandComposites: true });
+    expect(plan.steps.map((s) => s.name)).toEqual(['lib:fanout', 'lib:deploy']);
   });
 
   it('a host caller may use an alias', async () => {
