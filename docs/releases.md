@@ -1,5 +1,19 @@
 # Release notes
 
+## Unreleased
+
+- **Sources.** A `sources:` key names other projects, by local `path` or by
+  `github` / `git` URL with an optional `ref`, `branch`, `tag` or `commit`.
+  `await loadSources(config, { configDir, filename })` fetches them and merges
+  their tasks and flows in as `<namespace>:<name>`. Pass the returned
+  `sources` to `new TaskRegistry({ sources })` so `<namespace>:<class_path>`
+  resolves in the source's folder. Fetched sources cannot load their own task
+  classes unless `allow_remote_code: true`. See
+  [Sources](configuration.md#sources).
+- **Fix: dynamic task imports on Windows.** The registry built a `file://C:/...`
+  URL, which Node rejects, so a class path outside the project root failed to
+  load on Windows. It now uses `pathToFileURL`.
+
 ## 0.18.2
 
 - **Registry base directory.** `new TaskRegistry({ baseDir })` resolves an

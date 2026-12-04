@@ -558,6 +558,89 @@ exactly as before. `findUnknownKeys(schema, value)` and
 `assertKnownKeys(schema, value)` run the same check on config that does not
 come through `loadConfig`.
 
+## Sources
+
+`sources:` runs tasks and flows from another project, as CumulusCI's key of the
+same name does. Each entry names a namespace, and that project's tasks and
+flows become available as `<namespace>:<name>`:
+
+```yaml
+sources:
+  shared:
+    github: acme/pipeline-tasks
+    tag: v2.1.0
+  local_lib:
+    path: ../lib
+
+flows:
+  release:
+    steps:
+      1:
+        flow: shared:build
+      2:
+        task: local_lib:notify
+```
+
+| Key | Meaning |
+|---|---|
+| `path` | A local folder, relative to the config file's folder. |
+| `github` | `owner/repo` or a full URL. |
+| `git` | Any URL `git fetch` accepts. |
+| `ref`, `branch`, `tag`, `commit` | Pins a `github` or `git` source; at most one. Without a pin, the remote's default branch is used. |
+| `filename` | The source's config file. Defaults to the host's filename. |
+| `allow_remote_code` | Lets the registry import task classes from the source's files. Defaults to `true` for `path` and `false` for `github` and `git`. |
+
+`loadConfig` stays synchronous and leaves `sources:` alone. Fetch and merge
+them with `loadSources`, then give the registry the result:
+
+```typescript
+import { loadConfig, loadSources, EngineConfigSchema, TaskRegistry, FlowRunner } from '@db-lyon/flowkit';
+
+const loaded = loadConfig({ filename: 'pipeline.yml', schema: EngineConfigSchema });
+const { config, sources } = await loadSources(loaded.config, {
+  configDir: loaded.configDir,
+  filename: 'pipeline.yml',
+});
+
+const runner = new FlowRunner({
+  tasks: config.tasks,
+  flows: config.flows,
+  registry: new TaskRegistry({ baseDir: loaded.configDir, sources }),
+  context: {},
+});
+await runner.run({ flowName: 'shared:build' });
+```
+
+Git sources are cached under `<configDir>/.flowkit/sources/`, so add
+`.flowkit/` to `.gitignore`. A cached copy is reused until you pass
+`refresh: true`, except that a `commit` pin is never fetched again.
+
+### How names resolve inside a source
+
+The source's config is read as it would be in its own project, then every
+name in it gets the namespace:
+
+- `task: deploy` in a source flow becomes `task: shared:deploy`. A step
+  reference to it, `${steps.deploy.url}`, becomes `${steps.shared:deploy.url}`.
+- `class_path: tasks.Deploy` becomes `shared:tasks.Deploy`. The registry looks
+  for `tasks/Deploy.ts` (or `.js`) in the source's folder if
+  `allow_remote_code` is on. If that is off, or no file is there, it resolves
+  `tasks.Deploy` as the host would. This is how a source names tasks the host
+  registered, such as `shell`.
+
+A host entry with the same key is deep-merged over the source's, so a host
+can change a source task's options without copying the task:
+
+```yaml
+tasks:
+  shared:deploy:
+    options:
+      environment: staging
+```
+
+A source's own `sources:` are not followed. Agents in a source are not
+imported.
+
 ## Finding config files
 
 `findConfigFile()` walks up parent directories to locate a file:

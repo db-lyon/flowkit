@@ -259,11 +259,54 @@ export const AgentDefinitionSchema = z.object({
   retries: z.number().int().nonnegative().optional(),
 });
 
+// ---------------------------------------------------------------------------
+// Sources — another project's tasks and flows, addressed as `<ns>:<name>`.
+// Same shape and meaning as CumulusCI's `sources:` key.
+// ---------------------------------------------------------------------------
+
+/**
+ * One external project. Exactly one of `path`, `github` or `git` says where it
+ * lives; at most one of `ref`, `branch`, `tag` or `commit` pins a git source.
+ */
+export const SourceDefinitionSchema = z
+  .object({
+    /** A local directory, relative to the config file's folder. */
+    path: z.string().min(1).optional(),
+    /** A GitHub repository: `owner/repo` or a full URL. */
+    github: z.string().min(1).optional(),
+    /** Any git URL `git clone` accepts. */
+    git: z.string().min(1).optional(),
+    /** Any ref `git fetch` accepts. */
+    ref: z.string().min(1).optional(),
+    branch: z.string().min(1).optional(),
+    tag: z.string().min(1).optional(),
+    commit: z.string().min(1).optional(),
+    /** Config file inside the source. Defaults to the host's own filename. */
+    filename: z.string().min(1).optional(),
+    /**
+     * Let the registry import task classes from this source's files. Defaults
+     * to `true` for a `path` source and `false` for a fetched one, so a
+     * fetched source can only point at classes the host already registered.
+     */
+    allow_remote_code: z.boolean().optional(),
+  })
+  .refine((s) => [s.path, s.github, s.git].filter(Boolean).length === 1, {
+    message: 'source must have exactly one of path, github or git',
+  })
+  .refine((s) => [s.ref, s.branch, s.tag, s.commit].filter(Boolean).length <= 1, {
+    message: 'source may pin at most one of ref, branch, tag or commit',
+  })
+  .refine((s) => !s.path || ![s.ref, s.branch, s.tag, s.commit].some(Boolean), {
+    message: 'a path source cannot pin a ref, branch, tag or commit',
+  });
+
 /** Minimal config shape the engine requires. Consumers extend with their own sections. */
 export const EngineConfigSchema = z.object({
   tasks: z.record(z.string(), TaskDefinitionSchema).default({}),
   flows: z.record(z.string(), FlowDefinitionSchema).default({}),
   agents: z.record(z.string(), AgentDefinitionSchema).default({}),
+  /** External projects whose tasks and flows run as `<ns>:<name>`. See `loadSources`. */
+  sources: z.record(z.string().regex(/^[\w-]+$/), SourceDefinitionSchema).default({}),
 });
 
 export type TaskOptions = z.infer<typeof TaskOptionsSchema>;
@@ -278,4 +321,5 @@ export type FlowDefinition = z.infer<typeof FlowDefinitionSchema>;
 export type AgentTool = z.infer<typeof AgentToolSchema>;
 export type AgentBudget = z.infer<typeof AgentBudgetSchema>;
 export type AgentDefinition = z.infer<typeof AgentDefinitionSchema>;
+export type SourceDefinition = z.infer<typeof SourceDefinitionSchema>;
 export type EngineConfig = z.infer<typeof EngineConfigSchema>;

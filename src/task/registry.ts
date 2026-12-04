@@ -1,5 +1,6 @@
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import {
   type BaseTask,
   extendsBaseTask,
@@ -9,6 +10,7 @@ import {
 } from './base-task.js';
 import type { TaskDefinition, OptionSpecs, OutputSpecs } from '../config/schema.js';
 import { resolveTaskDefinition } from './task-resolution.js';
+import { splitSourceName } from '../config/sources.js';
 import { applyOptionDefaults, mergeOptionSpecs, taskClassMetadata } from './options-schema.js';
 
 export type TaskConstructor = new (
@@ -52,6 +54,14 @@ export interface TaskRegistryOptions {
    * to `process.cwd()`, read at lookup time.
    */
   baseDir?: string;
+  /**
+   * Sources a `<ns>:<class_path>` is resolved in, keyed by namespace — usually
+   * `loadSources(...).sources`. The class path is looked up under the source's
+   * `dir` when `allowRemoteCode` is set; otherwise, or when no file is there,
+   * it falls back to the same class path without the namespace, so a source
+   * may name tasks the host registered.
+   */
+  sources?: Record<string, { dir: string; allowRemoteCode: boolean }>;
 }
 
 export class TaskRegistry {
@@ -60,9 +70,11 @@ export class TaskRegistry {
   private dynamicCache = new Map<string, TaskConstructor>();
   /** Where unregistered class paths are looked up; undefined means the cwd. */
   readonly baseDir: string | undefined;
+  private sources: NonNullable<TaskRegistryOptions['sources']>;
 
   constructor(options: TaskRegistryOptions = {}) {
     this.baseDir = options.baseDir;
+    this.sources = options.sources ?? {};
   }
 
   /** Register a task by short name (e.g. `'deploy'`). */
@@ -101,6 +113,22 @@ export class TaskRegistry {
     const builtin =
       this.classPathMap.get(classPathOrName) ?? this.nameMap.get(classPathOrName);
     if (builtin) return builtin;
+
+    const [ns, rest] = splitSourceName(classPathOrName);
+    if (ns !== undefined) {
+      const source = this.sources[ns];
+      if (!source) {
+        throw new Error(
+          `Cannot resolve task "${classPathOrName}": no source named "${ns}". ` +
+            `Known sources: ${Object.keys(this.sources).join(', ') || '(none)'}`,
+        );
+      }
+      if (source.allowRemoteCode) {
+        const found = this.classPathToCandidates(rest, source.dir).find((c) => fs.existsSync(c));
+        if (found) return this.loadDynamic(classPathOrName, found);
+      }
+      return this.resolve(rest);
+    }
 
     return this.loadDynamic(classPathOrName);
   }
@@ -204,11 +232,11 @@ export class TaskRegistry {
   // Dynamic loading — class_path treated as a dotted file path
   // ---------------------------------------------------------------------------
 
-  private async loadDynamic(classPath: string): Promise<TaskConstructor> {
+  private async loadDynamic(classPath: string, knownPath?: string): Promise<TaskConstructor> {
     const cached = this.dynamicCache.get(classPath);
     if (cached) return cached;
 
-    const candidates = this.classPathToCandidates(classPath);
+    const candidates = knownPath ? [knownPath] : this.classPathToCandidates(classPath);
     let resolvedPath: string | null = null;
 
     for (const candidate of candidates) {
@@ -225,10 +253,9 @@ export class TaskRegistry {
       );
     }
 
-    const fileUrl = `file://${resolvedPath.replace(/\\/g, '/')}`;
-    const mod = await import(fileUrl);
+    const mod = await import(pathToFileURL(resolvedPath).href);
 
-    const baseName = path.basename(classPath.replace(/\./g, '/'));
+    const baseName = path.basename(splitSourceName(classPath)[1].replace(/\./g, '/'));
     const TaskClass = mod.default ?? mod[baseName];
 
     if (!TaskClass) {
@@ -246,9 +273,9 @@ export class TaskRegistry {
     return TaskClass as TaskConstructor;
   }
 
-  private classPathToCandidates(classPath: string): string[] {
+  private classPathToCandidates(classPath: string, baseDir?: string): string[] {
     const segments = classPath.replace(/\./g, '/');
-    const base = this.baseDir ?? process.cwd();
+    const base = baseDir ?? this.baseDir ?? process.cwd();
 
     return [
       path.resolve(base, `${segments}.ts`),
