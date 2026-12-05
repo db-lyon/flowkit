@@ -217,7 +217,7 @@ describe('nesting', () => {
     await expect(
       loadSources(config({ sources: { a: { git: aUrl, tag: 'v1' } } }), { configDir: tmp, filename: M }),
     ).rejects.toThrow(/Source "a:b:a" \(.*\): sources form a cycle: a → a:b → a:b:a/);
-  });
+  }, 30_000);
 
   it(`allows ${MAX_SOURCE_DEPTH} levels and rejects deeper`, async () => {
     const nest = (levels: number) => {

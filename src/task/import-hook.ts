@@ -61,10 +61,14 @@ export function useSourceImportHook(folders: Iterable<string>): boolean {
   for (const f of folders) {
     const abs = path.resolve(f);
     next.add(abs);
-    try {
-      next.add(fs.realpathSync.native(abs));
-    } catch {
-      // Not on disk (yet): the plain path is all there is.
+    // Node's ESM resolver uses the JS realpath, which follows links but keeps
+    // 8.3 short names (C:\Users\RUNNER~1); the native one expands them.
+    for (const real of [fs.realpathSync, fs.realpathSync.native]) {
+      try {
+        next.add(real(abs));
+      } catch {
+        // Not on disk (yet): the plain path is all there is.
+      }
     }
   }
   if (next.size === 0) return false;
