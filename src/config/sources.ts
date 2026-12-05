@@ -65,7 +65,8 @@ interface ConfigWithSources {
  * and `${path.x}` (`${path.host...}` is left alone). A host config entry named
  * with an identity deep-merges over the source's task or flow.
  *
- * A config with no sources, and no host or local sources, is returned as is.
+ * A config with no sources, and no host or local sources, is returned as is;
+ * if a lockfile is left from earlier sources, its entries and cache are pruned.
  */
 export function loadSources<T extends ConfigWithSources>(
   config: T,
@@ -87,6 +88,11 @@ export async function loadSourcesWith<T extends ConfigWithSources>(
   const host = options.hostSources ?? {};
   const local = options.localSources ?? {};
   if (Object.keys(committed).length + Object.keys(host).length + Object.keys(local).length === 0) {
+    // The last source was removed: drop its lockfile entries and cache as
+    // usual. A host that never used sources has no lockfile and sees no change.
+    if (fs.existsSync(lockfilePath(path.resolve(options.configDir), options.profile ?? {}))) {
+      new SourceLoader(options, fetch).finishLock();
+    }
     return {
       config,
       sources: {},
@@ -152,7 +158,7 @@ class SourceLoader {
   private readonly fetched = new Map<string, FetchedSource>();
   /** Chains of locked git sources loaded this time. */
   private readonly liveChains: string[][] = [];
-  /** Committed sources a local source replaced: their lockfile entries stay. */
+  /** Committed or host sources a local source replaced: their lockfile entries stay. */
   private readonly replaced: string[] = [];
   private readonly usedCommits = new Set<string>();
 
@@ -240,10 +246,10 @@ class SourceLoader {
           `Source "${name}": invalid definition: ${parsed.error.issues.map((i) => i.message).join('; ')}`,
         );
       }
-      if (name in host) {
+      if (Object.hasOwn(host, name)) {
         throw new Error(`Host source "${name}" has the same name as an entry under sources:`);
       }
-      const override = local[name];
+      const override = Object.hasOwn(local, name) ? local[name] : undefined;
       if (override !== undefined) {
         checkName('localSources', name);
         const def = pathOnly('Local source', name, override);
@@ -255,13 +261,14 @@ class SourceLoader {
       out.push(this.pending(name, 'committed', parsed.data, true));
     }
     for (const [name, raw] of Object.entries(local)) {
-      if (name in committed) continue;
+      if (Object.hasOwn(committed, name)) continue;
       checkName('localSources', name);
       const def = pathOnly('Local source', name, raw);
-      if (name in host) {
+      if (Object.hasOwn(host, name)) {
         // A local path replaces a host source on this machine, like a committed one.
         checkName('hostSources', name);
         const replaced = pathOnly('Host source', name, host[name]);
+        this.replaced.push(name);
         this.warn(`${name}: using local path ${def.path} instead of host source ${replaced.path}`);
       }
       out.push(this.pending(name, 'local', def, false));
@@ -269,7 +276,7 @@ class SourceLoader {
     for (const [name, raw] of Object.entries(host)) {
       checkName('hostSources', name);
       const def = pathOnly('Host source', name, raw);
-      if (name in local) continue;
+      if (Object.hasOwn(local, name)) continue;
       out.push(this.pending(name, 'host', def, true));
     }
     return out;
@@ -583,7 +590,8 @@ class SourceLoader {
     return this.lock;
   }
 
-  private finishLock(): void {
+  /** Write the lockfile with only the entries still in use, and prune the cache. */
+  finishLock(): void {
     const lock = this.lock ?? (fs.existsSync(this.lockFile) ? this.getLock() : undefined);
     if (lock && this.mode !== 'frozen') {
       const kept = lock.chains.filter((c) => this.replaced.some((r) => c === r || c.startsWith(r + SOURCE_SEPARATOR)));

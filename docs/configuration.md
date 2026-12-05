@@ -627,6 +627,7 @@ const result = await loadSources(loaded.config, {
 const runner = new FlowRunner({
   tasks: result.config.tasks,
   flows: result.config.flows,
+  agents: result.config.agents,
   registry: new TaskRegistry({ baseDir: loaded.configDir }).useSources(result),
   context: {},
 });
@@ -637,7 +638,9 @@ await runner.run({ flowName: 'shared:build' });
 `useSources` also carries the host config's folder (`result.hostDir`) to the
 runner, which `${path...}` needs; pass `hostDir` to `FlowRunner` instead if
 you do not use it. Without a `sources:` key, host sources or local sources,
-`loadSources` returns the config untouched.
+`loadSources` returns the config untouched. If a lockfile is left over from
+sources you removed, it also clears their lockfile entries and prunes their
+cache.
 
 Git sources are fetched with `git fetch --depth 1` into
 `<configDir>/.flowkit/sources/`, one folder per commit, so add `.flowkit/` to

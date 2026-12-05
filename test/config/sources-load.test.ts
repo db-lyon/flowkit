@@ -371,6 +371,22 @@ describe('host sources', () => {
     expect(loaded.sources.tripo!.origin).toEqual({ kind: 'local', path: 'checkout' });
   });
 
+  it('keep their nested lockfile entries while a local source replaces them', async () => {
+    const url = makeRepo(path.join(tmp, 'repo'), { [M]: '{}\n' });
+    write(path.join(tmp, 'pkg', M), `sources:\n  lib:\n    git: ${url}\n    tag: v1\n`);
+    write(path.join(tmp, 'checkout', M), '{}\n');
+    await loadSources(config({}), { configDir: tmp, filename: M, hostSources: { tripo: { path: 'pkg' } } });
+    expect(Object.keys(readLock())).toEqual(['tripo:lib']);
+
+    await loadSources(config({}), {
+      configDir: tmp,
+      filename: M,
+      hostSources: { tripo: { path: 'pkg' } },
+      localSources: { tripo: { path: 'checkout' } },
+    });
+    expect(Object.keys(readLock())).toEqual(['tripo:lib']);
+  });
+
   it('validate names', async () => {
     await expect(
       loadSources(config({}), { configDir: tmp, filename: M, hostSources: { host: { path: 'a' } } }),
@@ -627,5 +643,49 @@ describe('lockfile and cache', () => {
     expect(Object.keys(readLock())).toEqual(['r']);
     await loadSources(config({ sources: { p: { path: 'p' } } }), { configDir: tmp, filename: M });
     expect(readLock()).toEqual({});
+  });
+
+  it('drops the last source\'s entries and cache when every source is removed', async () => {
+    const url = makeRepo(path.join(tmp, 'repo'), { [M]: '{}\n' });
+    const first = await loadSources(config({ sources: { r: { git: url, tag: 'v1' } } }), {
+      configDir: tmp,
+      filename: M,
+    });
+    const cached = first.sources.r!.boundary;
+    expect(Object.keys(readLock())).toEqual(['r']);
+    // Age the cached commit past the prune window.
+    const old = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000);
+    fs.utimesSync(cached, old, old);
+
+    const c = config({ tasks: { a: { class_path: 'x' } } });
+    const loaded = await loadSources(c, { configDir: tmp, filename: M });
+    expect(loaded.config).toBe(c);
+    expect(readLock()).toEqual({});
+    expect(fs.existsSync(cached)).toBe(false);
+  });
+
+  it('a config without sources and no lockfile creates no file or .flowkit folder', async () => {
+    write(path.join(tmp, M), 'tasks: {}\n');
+    const before = fs.readdirSync(tmp).sort();
+    await loadSources(config({}), { configDir: tmp, filename: M });
+    expect(fs.readdirSync(tmp).sort()).toEqual(before);
+    expect(fs.existsSync(path.join(tmp, '.flowkit'))).toBe(false);
+  });
+});
+
+describe('name lookups', () => {
+  it('a source named like an Object.prototype member is not mistaken for another entry', async () => {
+    write(path.join(tmp, 'c', M), 'tasks:\n  t:\n    class_path: shell\n');
+    write(path.join(tmp, 'd', M), 'tasks:\n  t:\n    class_path: shell\n');
+    const loaded = await loadSources(config({ sources: { constructor: { path: 'c' } } }), {
+      configDir: tmp,
+      filename: M,
+      localSources: { toString: { path: 'd' } },
+      hostSources: { hasOwnProperty: { path: 'd' } },
+    });
+    expect(loaded.config.tasks['constructor:t']!.class_path).toBe('constructor:shell');
+    expect(loaded.config.tasks['toString:t']!.class_path).toBe('toString:shell');
+    expect(loaded.config.tasks['hasOwnProperty:t']!.class_path).toBe('hasOwnProperty:shell');
+    expect(loaded.warnings).toEqual([]);
   });
 });
