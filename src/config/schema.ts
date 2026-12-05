@@ -259,11 +259,78 @@ export const AgentDefinitionSchema = z.object({
   retries: z.number().int().nonnegative().optional(),
 });
 
+// ---------------------------------------------------------------------------
+// Sources — another project's tasks and flows, addressed as `<ns>:<name>`.
+// Same shape and meaning as CumulusCI's `sources:` key.
+// ---------------------------------------------------------------------------
+
+/** `release:` values a `github` source accepts. */
+export const SOURCE_RELEASES = ['latest', 'latest_beta', 'previous'] as const;
+
+/** A URL or ref handed to git: a leading `-` would read as an option. */
+const gitArg = (field: string) =>
+  z
+    .string()
+    .min(1)
+    .refine((v) => !v.startsWith('-'), { message: `${field} cannot start with "-"` });
+
+/**
+ * One external project. Exactly one of `path`, `github` or `git` says where it
+ * lives; at most one of `ref`, `branch`, `tag`, `commit` or `release` pins a
+ * git source.
+ */
+export const SourceDefinitionSchema = z
+  .object({
+    /** A folder, relative to the host config's folder. */
+    path: z.string().min(1).optional(),
+    /** A GitHub repository: `owner/repo` or a full URL. */
+    github: gitArg('github').optional(),
+    /** Any git URL `git fetch` accepts. */
+    git: gitArg('git').optional(),
+    /** Any ref `git fetch` accepts. */
+    ref: gitArg('ref').optional(),
+    branch: gitArg('branch').optional(),
+    tag: gitArg('tag').optional(),
+    /** A full 40-character SHA. */
+    commit: z
+      .string()
+      .regex(/^[0-9a-fA-F]{40}$/, 'commit must be a full 40-character SHA')
+      .optional(),
+    /** `github` only: `latest`, `latest_beta` or `previous`. */
+    release: z.enum(SOURCE_RELEASES).optional(),
+    /** Path to the source's manifest, relative to its folder. */
+    manifest: z.string().min(1).optional(),
+  })
+  .superRefine((s, ctx) => {
+    const issue = (message: string) => ctx.addIssue({ code: 'custom', message });
+    if ([s.path, s.github, s.git].filter((v) => v !== undefined).length !== 1) {
+      issue('source must have exactly one of path, github or git');
+    }
+    const pins = [s.ref, s.branch, s.tag, s.commit, s.release].filter((v) => v !== undefined);
+    if (pins.length > 1) issue('source may pin at most one of ref, branch, tag, commit or release');
+    if (s.path !== undefined && pins.length > 0) {
+      issue('a path source cannot pin a ref, branch, tag, commit or release');
+    }
+    if (s.release !== undefined && s.github === undefined) {
+      issue('release is only valid with github');
+    }
+  });
+
+/** A source name: unambiguous in `A:B:name` addresses; `host` is reserved. */
+export const SourceNameSchema = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]+$/, 'source names may only contain letters, digits, "_" and "-"')
+  .refine((n) => n !== 'host', {
+    message: '"host" is reserved: ${path.host} refers to the host config folder',
+  });
+
 /** Minimal config shape the engine requires. Consumers extend with their own sections. */
 export const EngineConfigSchema = z.object({
   tasks: z.record(z.string(), TaskDefinitionSchema).default({}),
   flows: z.record(z.string(), FlowDefinitionSchema).default({}),
   agents: z.record(z.string(), AgentDefinitionSchema).default({}),
+  /** External projects whose tasks and flows run as `<ns>:<name>`. See `loadSources`. */
+  sources: z.record(SourceNameSchema, SourceDefinitionSchema).default({}),
 });
 
 export type TaskOptions = z.infer<typeof TaskOptionsSchema>;
@@ -278,4 +345,5 @@ export type FlowDefinition = z.infer<typeof FlowDefinitionSchema>;
 export type AgentTool = z.infer<typeof AgentToolSchema>;
 export type AgentBudget = z.infer<typeof AgentBudgetSchema>;
 export type AgentDefinition = z.infer<typeof AgentDefinitionSchema>;
+export type SourceDefinition = z.infer<typeof SourceDefinitionSchema>;
 export type EngineConfig = z.infer<typeof EngineConfigSchema>;

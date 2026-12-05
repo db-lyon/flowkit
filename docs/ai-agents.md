@@ -192,6 +192,11 @@ coordinating agent.
 
 - **Allowlist** — only declared tools are callable. An unknown tool name is
   reported back to the model, never executed.
+- **Provider-safe names** — a tool name outside `^[a-zA-Z0-9_-]{1,64}$`
+  (`level.place_actor`, `lib:deploy`) is shown to the model as a safe form with
+  an 8-hex hash suffix, such as `level_place_actor_<hash>`, and mapped back to
+  the real name when called. Valid names are unchanged. Two names that map to
+  the same form fail the step before any provider call.
 - **Argument validation** — the model's arguments are checked against each
   tool's `parameters` schema before the tool runs; invalid arguments are fed
   back for the model to correct.

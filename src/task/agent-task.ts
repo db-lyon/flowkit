@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { BaseTask, type TaskResult } from './base-task.js';
 import type {
   LLMProvider,
@@ -175,16 +176,36 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
     } = this.options;
 
     const runOpts = pickRunOptions(this.options);
-    const specsByName = new Map<string, AgentToolSpec>();
+    // Models see provider-safe names; the real identity stays internal. The
+    // mapping is per invocation and keyed by the safe name the model calls.
+    const specsByName = new Map<string, { name: string; spec: AgentToolSpec }>();
     const toolDefs: LLMToolDefinition[] = [];
     for (const spec of tools) {
       const name = (spec.name ?? spec.task ?? spec.flow ?? spec.agent)!;
-      specsByName.set(name, spec);
-      toolDefs.push({
-        name,
-        description: spec.description,
-        parameters: spec.parameters ?? { type: 'object', properties: {} },
-      });
+      const safe = safeToolName(name);
+      const clash = specsByName.get(safe);
+      if (clash && clash.name !== name) {
+        return {
+          success: false,
+          error: new Error(
+            `agent: tools "${clash.name}" and "${name}" both map to the provider-safe name "${safe}"`,
+          ),
+        };
+      }
+      if (!clash) {
+        toolDefs.push({
+          name: safe,
+          description: spec.description,
+          parameters: spec.parameters ?? { type: 'object', properties: {} },
+        });
+      } else {
+        toolDefs[toolDefs.findIndex((d) => d.name === safe)] = {
+          name: safe,
+          description: spec.description,
+          parameters: spec.parameters ?? { type: 'object', properties: {} },
+        };
+      }
+      specsByName.set(safe, { name, spec });
     }
 
     // Budget ledger: adopt the enclosing agent's ledger (so this whole subtree
@@ -322,17 +343,20 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
    * model so it can correct itself rather than aborting the run.
    */
   private async runTool(
-    specsByName: Map<string, AgentToolSpec>,
-    name: string,
+    specsByName: Map<string, { name: string; spec: AgentToolSpec }>,
+    calledName: string,
     args: Record<string, unknown>,
     ledger: TokenLedger | undefined,
   ): Promise<ToolCallRecord> {
+    const entry = specsByName.get(calledName);
+    // Past this point `name` is the real identity, not the name the model saw.
+    const name = entry?.name ?? calledName;
     const fail = (result: string): ToolCallRecord => ({ name, arguments: args, ok: false, result });
 
-    const spec = specsByName.get(name);
-    if (!spec) {
-      return fail(`Error: unknown tool "${name}". It is not in the allowed tool list.`);
+    if (!entry) {
+      return fail(`Error: unknown tool "${calledName}". It is not in the allowed tool list.`);
     }
+    const spec = entry.spec;
 
     // Sub-agent answers get their own (default-unbounded) cap so code/diffs are
     // not clipped like opaque tool output.
@@ -352,7 +376,8 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
     try {
       let result: TaskResult;
       if (spec.task) {
-        result = await this.call(spec.task, args);
+        // Tool references come from config, where names are final.
+        result = await (await this.resolveIdentity(spec.task, args)).run();
       } else if (spec.flow) {
         if (!this.ctx.runFlow) {
           return fail(`Error: flow tools require a FlowRunner context (ctx.runFlow missing).`);
@@ -419,6 +444,23 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
       this.logger,
     );
   }
+}
+
+const SAFE_TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
+
+/**
+ * Map a tool name to the form providers accept (`^[a-zA-Z0-9_-]{1,64}$`).
+ * Valid names are unchanged. Any other name has its invalid characters turned
+ * into `_`, truncated to a readable prefix, and gets `_` plus a hash of the
+ * original appended, so `lib:deploy` cannot collide with `lib_deploy`.
+ * Deterministic: no state, so the mapping is stable across runs.
+ */
+export function safeToolName(name: string): string {
+  if (SAFE_TOOL_NAME.test(name)) return name;
+  const replaced = name.replace(/[^a-zA-Z0-9_-]/g, '_');
+  const hash = createHash('sha256').update(name).digest('hex').slice(0, 8);
+  const prefix = replaced.slice(0, 55) || 'tool';
+  return `${prefix}_${hash}`;
 }
 
 function serializeToolResult(value: unknown): string {

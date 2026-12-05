@@ -12,6 +12,10 @@
  *                           ${env.HOME}) — the resolver is namespace-extensible,
  *                           symmetric with the pluggable `conditionEvaluator`.
  *
+ * `path` is reserved and parsed whole: `${path.x}`, `${path.B:x}`, `${path.host:x}`
+ * resolve to absolute, boundary-checked files through `ReferenceContext.paths`
+ * (see `resolvePathReference`).
+ *
  * For `steps`, `<id>` is a step number ("3") or a task name ("level.place_actor");
  * task names match the most recently completed step with that name, longest-prefix
  * wins. A reference filling the entire string yields the raw value (preserving
@@ -31,6 +35,20 @@ export interface ReferenceContext {
   error?: { message: string; name: string; stack?: string; step?: string };
   /** Host-supplied reference namespaces, e.g. { project, org, env }. */
   namespaces?: Record<string, unknown>;
+  /**
+   * The source chain the work runs in (`studio`, `studio:lib`); absent in the
+   * host's scope. Names that come from code (`ctx.step` targets,
+   * `BaseTask.resolve()` and `call()`, `RollbackRecord.taskName`) are
+   * qualified with it; see `TaskRegistry.resolveName`.
+   */
+  scope?: string;
+  /**
+   * Resolves the text after `path.` in `${path.<ref>}` for work in `scope`
+   * (see `resolvePathReference`). `FlowRunner` sets it. Without it, a
+   * `${path...}` reference throws, because nothing says which folder it is
+   * relative to.
+   */
+  paths?: (ref: string, scope: string | undefined) => string;
 }
 
 /** Returned by resolveRef when the namespace is unregistered — leave the text literal. */
@@ -60,6 +78,37 @@ export function resolveReferences<T>(value: T, ctx: ReferenceContext): T {
   return value;
 }
 
+/**
+ * Resolve only `${path...}` references, leaving every other `${...}` as
+ * written. Code-written call options are runtime data (see `resolveTaskCall`),
+ * but a path in them is still relative to the scope of the code that wrote it,
+ * not the callee's. Left as written when `ctx` has no path resolver.
+ */
+export function resolvePathReferences<T>(value: T, ctx: ReferenceContext | undefined): T {
+  const paths = ctx?.paths;
+  if (!paths) return value;
+  // Code is not rewritten by the loader, so qualify a chain the way the loader
+  // would: `B:x` written in scope `A` is `A:B:x`; `host` is never prefixed.
+  const scope = ctx.scope;
+  const one = (ref: string): string =>
+    paths(scope && ref.includes(':') && !/^host(:|$)/.test(ref) ? `${scope}:${ref}` : ref, scope);
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') {
+      const whole = v.match(WHOLE_VALUE);
+      if (whole && whole[1] === 'path') return one(whole[2]!);
+      return v.replace(EMBEDDED, (m, ns: string, ref: string) => (ns === 'path' ? one(ref) : m));
+    }
+    if (Array.isArray(v)) return v.map(walk);
+    if (v && typeof v === 'object') {
+      const proto = Object.getPrototypeOf(v);
+      if (proto !== Object.prototype && proto !== null) return v;
+      return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    }
+    return v;
+  };
+  return walk(value) as T;
+}
+
 function resolveString(str: string, ctx: ReferenceContext): unknown {
   const whole = str.match(WHOLE_VALUE);
   if (whole) {
@@ -86,6 +135,18 @@ function resolveRef(namespace: string, ref: string, ctx: ReferenceContext): unkn
       );
     }
     return getPath(ctx.error, ref.split('.'));
+  }
+
+  // Reserved: `path` is parsed whole (dots and `/` in file names, `:` in the
+  // source chain), never as a dotted path into a host namespace.
+  if (namespace === 'path') {
+    if (!ctx.paths) {
+      throw new Error(
+        `\${path.${ref}}: no path resolver is configured. Run through FlowRunner, and pass ` +
+          '`hostDir` (or use `registry.useSources(await loadSources(...))`) so the host config folder is known.',
+      );
+    }
+    return ctx.paths(ref, ctx.scope);
   }
 
   if (namespace === 'steps') {

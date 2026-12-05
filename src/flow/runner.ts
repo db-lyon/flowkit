@@ -33,8 +33,10 @@ import type {
 } from '../task/composite.js';
 import { AgentTask, type AgentTaskOptions } from '../task/agent-task.js';
 import type { TokenLedger } from '../task/token-ledger.js';
-import { resolveReferences, type ReferenceContext } from '../references.js';
+import { resolveReferences, resolvePathReferences, type ReferenceContext } from '../references.js';
+import { hostPaths } from '../config/sources.js';
 import { resolveTaskDefinition, resolveTaskCall, type ResolvedTask } from '../task/task-resolution.js';
+import { findSourceFallbacks, type SourceFallback } from '../task/names.js';
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -177,6 +179,8 @@ export interface PreflightStep {
   checks: CheckOutcome[];  /** The step's task or flow is deprecated (as in plan mode). */
   deprecated?: boolean | string;
   replaced_by?: string;
+  /** The task registered in code a source's name falls back to, as in a plan. */
+  fallback?: string;
 }
 
 export interface PreflightResult {
@@ -260,6 +264,8 @@ interface HarvestedRollback {
   taskName: string;
   payload: Record<string, unknown>;
   fromFailedStep?: boolean;
+  /** The source scope the record was created in; `taskName` resolves in it. */
+  scope?: string;
 }
 
 export interface FlowRunResult {
@@ -312,6 +318,12 @@ export interface PlanStep {
   deprecated?: boolean | string;
   /** Plan mode only: the deprecated target's declared replacement. */
   replaced_by?: string;
+  /**
+   * A task step whose name or class path is a source's name for a task the
+   * host registered in code (`A:shell` where source `A` defines no `shell`):
+   * the registered name it falls back to. See `FlowRunner.fallbacks`.
+   */
+  fallback?: string;
 }
 
 /**
@@ -388,6 +400,14 @@ export interface FlowRunnerConfig {
    */
   references?: Record<string, unknown>;
   /**
+   * The host config's folder: `${path.host}`, and `${path.x}` in the host's own
+   * config, resolve against it. Defaults to the registry's (set by
+   * `registry.useSources(loadSources(...))`). With neither, a `${path...}`
+   * reference is an error. `path` is a reserved namespace: `references` must
+   * not contain it.
+   */
+  hostDir?: string;
+  /**
    * Declarative agents. Each becomes runnable as a flow step (`task: <name>`)
    * and as another agent's `agent:` tool, and the runner wires `ctx.runFlow` /
    * `ctx.runAgent` so agents can call flows and sub-agents as tools.
@@ -454,6 +474,7 @@ export class FlowRunner {
   private hooks: FlowRunnerHooks;
   private conditionEvaluator?: ConditionEvaluator;
   private references?: Record<string, unknown>;
+  private pathResolver: NonNullable<ReferenceContext['paths']>;
   private agents: Record<string, AgentDefinition>;
   private nestedAgentTaskFactory: NestedAgentTaskFactory;
   private optionsScope: OptionsScope;
@@ -466,6 +487,13 @@ export class FlowRunner {
    * tool, from another task, or during rollback.
    */
   private baseReferences: ReferenceContext;
+  /**
+   * Names sources use that fall back to a task the host registered in code
+   * (`A:shell` → `shell`), decided when the runner is built from the loaded
+   * config and the registry's sources and registered names. Plans, preflight,
+   * `describeFlow` and `describeTask` mark the same names with `fallback`.
+   */
+  readonly fallbacks: SourceFallback[];
 
   constructor(config: FlowRunnerConfig) {
     this.logger = (config.logger ?? noopLogger).child({ component: 'flow-runner' });
@@ -473,8 +501,16 @@ export class FlowRunner {
     this.registry = config.registry;
     this.hooks = config.hooks ?? {};
     this.conditionEvaluator = config.conditionEvaluator;
+    if (config.references && 'path' in config.references) {
+      throw new Error(
+        'FlowRunner: `path` is a reserved reference namespace (${path.x}, ${path.B:x}, ${path.host}); ' +
+          'rename the host namespace passed in `references`.',
+      );
+    }
     this.references = config.references;
-    this.baseReferences = { steps: [], namespaces: this.references };
+    const hostDir = config.hostDir;
+    this.pathResolver = (ref, scope) => this.registry.resolvePath(ref, scope, hostDir);
+    this.baseReferences = { steps: [], namespaces: this.references, paths: this.pathResolver };
     this.agents = config.agents ?? {};
     this.optionsScope = config.optionsScope ?? 'flat';
     this.strictStepReferences = config.strictStepReferences ?? false;
@@ -517,6 +553,49 @@ export class FlowRunner {
       runAgent: (agentName, input, depth, ledger) =>
         this.runAgentTool(agentName, input, depth, ledger),
     };
+
+    this.fallbacks = findSourceFallbacks(
+      {
+        config: { tasks: this.tasks, flows: this.flows, agents: this.agents },
+        sources: this.registry.sources,
+        aliases: this.registry.aliases,
+      },
+      this.registry.registeredNames(),
+    );
+  }
+
+  /** A host-written or configured name as an identity: its alias target, else itself. */
+  private canonical(name: string): string {
+    return this.registry.resolveName(name);
+  }
+
+  private flowNamed(name: string): FlowDefinition | undefined {
+    return this.flows[this.canonical(name)];
+  }
+
+  private taskDefOf(name: string): ResolvedTask {
+    return resolveTaskDefinition(this.canonical(name), this.tasks);
+  }
+
+  /**
+   * `references` for work named `name`: the scope becomes the source the name
+   * belongs to (`A` for `A:deploy`, none for a host name). Returned as is when
+   * the scope does not change.
+   */
+  private scopedFor(references: ReferenceContext, name: string): ReferenceContext {
+    const scope = this.registry.scopeOf(name);
+    if ((references.scope ?? '') === scope) return references;
+    const out: ReferenceContext = { ...references };
+    if (scope) out.scope = scope;
+    else delete out.scope;
+    return out;
+  }
+
+  /** The registered task a task step's name or class path falls back to, if any. */
+  private fallbackOfStep(name: string): string | undefined {
+    if (name === 'None') return undefined;
+    const canonical = this.canonical(name);
+    return this.registry.fallbackFor(this.tasks[canonical]?.class_path ?? canonical);
   }
 
   /**
@@ -532,10 +611,40 @@ export class FlowRunner {
   ): TaskContext {
     return {
       ...this.ctx,
-      taskReferenceContext: references,
+      ...this.scopeBound(references, sink),
       executionPhase,
+    };
+  }
+
+  /**
+   * The context fields bound to a reference scope. A task that calls another
+   * in a different source scope (`BaseTask.resolve`) rebuilds them through
+   * `__inScope`; children it runs with `ctx.step` still join the same sink.
+   *
+   * In a source scope these include the source's `projectDir` and the
+   * profile's `contextFor(source)` values (`registry.scopeContext`). They are
+   * added only for a non-empty scope, so a host-scope context is exactly what
+   * it was before sources existed. Runner-owned fields are spread after them.
+   */
+  private scopeBound(references: ReferenceContext, sink?: ChildSink): Partial<TaskContext> {
+    const scopeValues = this.registry.scopeContext(references.scope);
+    return {
+      ...scopeValues,
+      taskReferenceContext: references,
       runAgent: (agentName, input, depth, ledger) =>
         this.runAgentTool(agentName, input, depth, ledger, references),
+      __inScope: (refs: ReferenceContext) => {
+        // The callee's context is built from the caller's (`BaseTask`), so
+        // the caller scope's own values must not carry over: each one the
+        // callee scope does not set goes back to the host context's value,
+        // and `undefined` tells `BaseTask` to drop the key.
+        const next = this.scopeBound(refs, sink && { ...sink, references: refs });
+        const reset: Record<string, unknown> = {};
+        for (const key of Object.keys(scopeValues)) {
+          if (!(key in next)) reset[key] = this.ctx[key];
+        }
+        return { ...reset, ...next };
+      },
       ...(sink
         ? {
             step: (target: ChildStepTarget, options?: Record<string, unknown>, spec?: ChildStepSpec) =>
@@ -561,9 +670,16 @@ export class FlowRunner {
     options: Record<string, unknown>,
     spec: ChildStepSpec | undefined,
   ): Promise<TaskResult> {
+    // Paths in options the calling code wrote are relative to its scope, for a
+    // child task and for a child flow's params alike.
+    options = resolvePathReferences(options, sink.references);
     const stepNumber = sink.children.length + 1;
     const isFlow = typeof target === 'object' && 'flow' in target;
-    const name = typeof target === 'string' ? target : 'flow' in target ? target.flow : target.task;
+    // A child's name comes from code, so it resolves in the caller's scope.
+    const name = this.registry.resolveName(
+      typeof target === 'string' ? target : 'flow' in target ? target.flow : target.task,
+      sink.references.scope,
+    );
     const path = sink.path ? `${sink.path}/${stepNumber}` : String(stepNumber);
     const planStep: PlanStep = {
       stepNumber,
@@ -585,7 +701,7 @@ export class FlowRunner {
     await this.hooks.beforeStep?.(planStep);
     const start = Date.now();
     if (isFlow) {
-      if (!this.flows[name]) {
+      if (!this.flowNamed(name)) {
         record.result = { success: false, error: new Error(`Flow "${name}" not found in configuration`) };
       } else {
         // A child flow is never the top of a run, even under a bare runTask.
@@ -610,17 +726,18 @@ export class FlowRunner {
         }
       }
     } else {
+      const refs = this.scopedFor(sink.references, name);
       const { result, attempts } = await this.withRetry(planStep, async () => {
         let resolved: ResolvedTask;
         try {
-          resolved = resolveTaskCall(name, this.tasks, options, sink.references);
+          resolved = resolveTaskCall(name, this.tasks, options, refs);
         } catch (err) {
           return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
         }
         return this.executeTask(
           resolved.classPath,
           resolved.options,
-          sink.references,
+          refs,
           DEFAULT_EXECUTION_PHASE,
           name,
           { path, rollbackOwned: sink.rollbackOwned },
@@ -662,7 +779,7 @@ export class FlowRunner {
     flowName: string,
     params?: Record<string, unknown>,
   ): Promise<TaskResult> {
-    if (!this.flows[flowName]) {
+    if (!this.flowNamed(flowName)) {
       return { success: false, error: new Error(`unknown flow "${flowName}"`) };
     }
     const res = await this.run({ flowName, params });
@@ -683,10 +800,13 @@ export class FlowRunner {
     input: Record<string, unknown>,
     depth: number,
     ledger?: TokenLedger,
-    references: ReferenceContext = this.baseReferences,
+    callerReferences: ReferenceContext = this.baseReferences,
   ): Promise<TaskResult> {
-    const def = this.agents[agentName];
+    // Agent tool references come from config, where names are final.
+    const identity = this.canonical(agentName);
+    const def = this.agents[identity];
     if (!def) return { success: false, error: new Error(`unknown agent "${agentName}"`) };
+    const references = this.scopedFor(callerReferences, identity);
     const prompt = typeof input.prompt === 'string' ? input.prompt : JSON.stringify(input);
     // A compiled agent is configuration, so its `system` and friends interpolate
     // here exactly as they do when the same agent runs as a flow step. The
@@ -714,7 +834,16 @@ export class FlowRunner {
   }
 
   async run(options: FlowRunOptions): Promise<FlowRunResult> {
-    return this.runWith(options, {});
+    return this.runWith(this.hostWritten(options), {});
+  }
+
+  /**
+   * Run params come from the host caller, so a bare `${path.x}` in them means
+   * the host's folder even when a step of a source flow receives it.
+   */
+  private hostWritten<P extends { params?: Record<string, unknown> }>(options: P): P {
+    if (!options.params) return options;
+    return { ...options, params: hostPaths(options.params) };
   }
 
   /**
@@ -729,10 +858,13 @@ export class FlowRunner {
     // so they are interpolated here as a step's would be; `resolveTaskCall` then
     // layers them over the (also interpolated) configured defaults. A bad
     // reference is reported the way a step reports one, not thrown.
-    const refs = this.baseReferences;
+    // A host caller names a task by identity or alias.
+    const identity = this.canonical(taskName);
+    const refs = this.scopedFor(this.baseReferences, identity);
     let resolved: ResolvedTask;
     try {
-      resolved = resolveTaskCall(taskName, this.tasks, resolveReferences(options, refs), refs);
+      // The host caller wrote `options`: they resolve in the host's scope.
+      resolved = resolveTaskCall(identity, this.tasks, resolveReferences(options, this.baseReferences), refs);
     } catch (err) {
       return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
     }
@@ -741,7 +873,8 @@ export class FlowRunner {
 
   /**
    * Describe a configured (or registered) task: its class, merged default
-   * options, option schema, outputs and deprecation. See `TaskRegistry.describe`.
+   * options, option schema, outputs, deprecation and source fallback. See
+   * `TaskRegistry.describe`.
    */
   async describeTask(taskName: string): Promise<TaskDescription> {
     return this.registry.describe(taskName, this.tasks);
@@ -749,7 +882,7 @@ export class FlowRunner {
 
   /** Describe a configured flow: its declared metadata and its resolved main steps. */
   describeFlow(flowName: string): FlowDescription {
-    const flow = this.flows[flowName];
+    const flow = this.flowNamed(flowName);
     if (!flow) throw new Error(`Flow "${flowName}" not found in configuration`);
     const out: FlowDescription = { name: flowName, steps: this.resolveExecutionPlan(flow, new Set()) };
     if (flow.description != null) out.description = flow.description;
@@ -771,7 +904,7 @@ export class FlowRunner {
     taskName: string,
     options: Record<string, unknown> = {},
   ): Promise<ChildPlanEntry[] | null> {
-    const { classPath, options: defaults } = resolveTaskDefinition(taskName, this.tasks);
+    const { classPath, options: defaults } = this.taskDefOf(taskName);
     const expand = await this.expandFunctionOf(classPath);
     if (!expand) return null;
     const merged = lenientReferences({ ...defaults, ...options }, this.baseReferences);
@@ -814,7 +947,7 @@ export class FlowRunner {
     for (const row of plan) {
       out.push(row);
       if (row.type !== 'task' || row.skipped || ancestors.has(row.name)) continue;
-      const { classPath, options: defaults } = resolveTaskDefinition(row.name, this.tasks);
+      const { classPath, options: defaults } = this.taskDefOf(row.name);
       const expand = await this.expandFunctionOf(classPath);
       if (!expand) continue;
       const path = row.path ?? String(row.stepNumber);
@@ -839,15 +972,24 @@ export class FlowRunner {
       row.composite = 'expanded';
       row.path = path;
       row.depth = row.depth ?? 0;
-      const children: PlanStep[] = entries.map((entry, i) => ({
-        stepNumber: i + 1,
-        type: 'flow' in entry ? 'flow' : 'task',
-        name: 'flow' in entry ? entry.flow : entry.task,
-        skipped: false,
-        ...(entry.options ? { options: entry.options } : {}),
-        path: `${path}/${i + 1}`,
-        depth: row.depth! + 1,
-      }));
+      // Children come from code, so they are named in the composite's scope,
+      // as `ctx.step` would name them.
+      const sourceScope = this.registry.scopeOf(row.name);
+      const children: PlanStep[] = entries.map((entry, i) => {
+        const isFlow = 'flow' in entry;
+        const name = this.registry.resolveName(isFlow ? entry.flow : entry.task, sourceScope);
+        const fallback = isFlow ? undefined : this.fallbackOfStep(name);
+        return {
+          stepNumber: i + 1,
+          type: isFlow ? 'flow' : 'task',
+          name,
+          skipped: false,
+          ...(entry.options ? { options: entry.options } : {}),
+          path: `${path}/${i + 1}`,
+          depth: row.depth! + 1,
+          ...(fallback !== undefined ? { fallback } : {}),
+        };
+      });
       out.push(...(await this.expandCompositeRows(children, params, scope, new Set(ancestors).add(row.name))));
     }
     return out;
@@ -860,13 +1002,13 @@ export class FlowRunner {
    */
   private async deprecationOf(type: 'task' | 'flow', name: string): Promise<RunWarning | undefined> {
     if (type === 'flow') {
-      const f = this.flows[name];
+      const f = this.flowNamed(name);
       return f ? deprecationWarning('flow', name, f.deprecated, f.replaced_by) : undefined;
     }
-    const def = this.tasks[name];
+    const def = this.tasks[this.canonical(name)];
     let meta: ReturnType<typeof taskClassMetadata> = {};
     try {
-      meta = taskClassMetadata(await this.registry.resolve(resolveTaskDefinition(name, this.tasks).classPath));
+      meta = taskClassMetadata(await this.registry.resolve(this.taskDefOf(name).classPath));
     } catch {
       // Unloadable class: no static metadata to report.
     }
@@ -880,7 +1022,7 @@ export class FlowRunner {
       if (step.skipped) continue;
       const w = await this.deprecationOf(step.type, step.name);
       if (!w) continue;
-      const def = step.type === 'flow' ? this.flows[step.name] : this.tasks[step.name];
+      const def = step.type === 'flow' ? this.flowNamed(step.name) : this.tasks[this.canonical(step.name)];
       step.deprecated = def?.deprecated || true;
       if (w.replacedBy) step.replaced_by = w.replacedBy;
       warnings.push(w);
@@ -914,6 +1056,11 @@ export class FlowRunner {
     const sink: ChildSink = { ...site, children: [], references };
     const taskCtx = this.contextFor(references, executionPhase, sink);
     const finish = (result: TaskResult): TaskResult => {
+      // A rollback record keeps the scope it was created in, so its task name
+      // resolves there when the rollback runs.
+      if (result.rollback && references.scope && result.rollback.scope === undefined) {
+        result.rollback = { ...result.rollback, scope: references.scope };
+      }
       if (sink.children.length === 0) return result;
       result.children = sink.children;
       // A child's notices (a deprecated child task, say) surface on the parent,
@@ -927,7 +1074,7 @@ export class FlowRunner {
       let deprecation: RunWarning | undefined;
       if (taskName !== undefined) {
         const meta = taskClassMetadata(await this.registry.resolve(classPath));
-        const def = this.tasks[taskName];
+        const def = this.tasks[this.canonical(taskName)];
         deprecation = deprecationWarning(
           'task',
           taskName,
@@ -999,7 +1146,7 @@ export class FlowRunner {
     ancestors: Set<string>,
     out: { names: Set<string>; paths: Set<string> },
   ): void {
-    const flow = this.flows[flowName];
+    const flow = this.flowNamed(flowName);
     if (!flow || ancestors.has(flowName)) return;
     const nextAncestors = new Set(ancestors).add(flowName);
     const visit = (step: PlanStep, path: string | undefined): void => {
@@ -1033,7 +1180,7 @@ export class FlowRunner {
   }
 
   private collectReferenceIssues(flowName: string, seen: Set<string>, issues: StepReferenceIssue[]): void {
-    const flow = this.flows[flowName];
+    const flow = this.flowNamed(flowName);
     if (!flow || seen.has(flowName)) return;
     seen.add(flowName);
     const main = this.resolveExecutionPlan(flow, new Set());
@@ -1111,11 +1258,12 @@ export class FlowRunner {
     }
     const name = (step.task ?? step.flow)!;
     const type: 'task' | 'flow' = step.task ? 'task' : 'flow';
+    const fallback = type === 'task' ? this.fallbackOfStep(name) : undefined;
     return {
       stepNumber,
       type,
       name,
-      skipped: skipSet.has(name) || skipSet.has(String(stepNumber)),
+      skipped: skipSet.has(name) || skipSet.has(this.canonical(name)) || skipSet.has(String(stepNumber)),
       options: step.options as Record<string, unknown> | undefined,
       retries: step.retries,
       retryDelay: step.retryDelay,
@@ -1123,7 +1271,15 @@ export class FlowRunner {
       when: step.when,
       ignore_failure: step.ignore_failure,
       ...(step.checks ? { checks: step.checks } : {}),
+      ...(fallback !== undefined ? { fallback } : {}),
     };
+  }
+
+  /** A host's skip list, with each alias also standing for its identity. */
+  private skipSetOf(skip: string[] | undefined): Set<string> {
+    const out = new Set<string>();
+    for (const s of skip ?? []) out.add(s).add(this.canonical(s));
+    return out;
   }
 
   private planHookSteps(
@@ -1170,7 +1326,7 @@ export class FlowRunner {
     if (planStep.type !== 'flow' || planStep.skipped || ancestors.has(planStep.name)) {
       return [self];
     }
-    const childFlow = this.flows[planStep.name];
+    const childFlow = this.flowNamed(planStep.name);
     if (!childFlow) return [self];
 
     const childParentOptions = this.mergeParentOptions(parentOptions, planStep.options);
@@ -1234,6 +1390,7 @@ export class FlowRunner {
     const resolved = resolveReferences(when as unknown, {
       steps: completedSteps,
       namespaces: this.references,
+      paths: this.pathResolver,
       error,
     });
     return truthy(resolved);
@@ -1326,9 +1483,10 @@ export class FlowRunner {
     params?: Record<string, unknown>,
     options: { skip?: string[] } = {},
   ): Promise<PreflightResult> {
-    const flow = this.flows[flowName];
+    params = this.hostWritten({ params }).params;
+    const flow = this.flowNamed(flowName);
     if (!flow) throw new Error(`Flow "${flowName}" not found in configuration`);
-    const skipSet = new Set(options.skip ?? []);
+    const skipSet = this.skipSetOf(options.skip);
     const flowChecks = await this.evaluateChecks(
       flow.checks,
       'flow',
@@ -1385,6 +1543,7 @@ export class FlowRunner {
         ...(step.phase ? { phase: step.phase } : {}),
         status: 'run',
         checks: [],
+        ...(step.fallback !== undefined ? { fallback: step.fallback } : {}),
       };
       out.push(row);
       if (step.skipped) {
@@ -1402,7 +1561,7 @@ export class FlowRunner {
         step,
         path,
       );
-      const child = step.type === 'flow' && !ancestors.has(step.name) ? this.flows[step.name] : undefined;
+      const child = step.type === 'flow' && !ancestors.has(step.name) ? this.flowNamed(step.name) : undefined;
       if (child) {
         row.checks.push(
           ...(await this.evaluateChecks(child.checks, 'flow', step.name, [], params, DEFAULT_EXECUTION_PHASE)),
@@ -1436,12 +1595,12 @@ export class FlowRunner {
     inheritedFrame?: RunFrame,
   ): Promise<FlowRunResult> {
     const startTime = Date.now();
-    const skipSet = new Set(options.skip ?? []);
+    const skipSet = this.skipSetOf(options.skip);
     const completedSteps: FlowStepResult[] = [];
     const hookErrors: HookError[] = [];
     const rollbackRecords: HarvestedRollback[] = [];
 
-    const flow = this.flows[options.flowName];
+    const flow = this.flowNamed(options.flowName);
     if (!flow) {
       throw new Error(`Flow "${options.flowName}" not found in configuration`);
     }
@@ -1521,6 +1680,7 @@ export class FlowRunner {
           ...(s.composite ? { composite: s.composite } : {}),
           ...(s.deprecated ? { deprecated: s.deprecated } : {}),
           ...(s.replaced_by !== undefined ? { replaced_by: s.replaced_by } : {}),
+          ...(s.fallback !== undefined ? { fallback: s.fallback } : {}),
         })) as unknown as FlowStepResult[],
         duration: 0,
       };
@@ -2065,7 +2225,8 @@ export class FlowRunner {
     errorCtx?: { error: Error; step?: string },
     site?: InvocationSite,
   ): Promise<TaskResult> {
-    const taskDef = resolveTaskDefinition(step.name, this.tasks);
+    // A configured step name is final: an identity, a host name or an alias.
+    const taskDef = this.taskDefOf(step.name);
     // Precedence (low → high): task default → enclosing-flow override → step inline → runtime params.
     // Every layer here is configuration, so the merge is interpolated as a whole.
     const rawOptions = {
@@ -2075,9 +2236,12 @@ export class FlowRunner {
       ...flowParams,
     };
 
+    // The task runs in the scope of the source its name belongs to.
+    const scope = this.registry.scopeOf(step.name);
     const refCtx: ReferenceContext = {
       steps: completedSteps,
       namespaces: this.references,
+      paths: this.pathResolver,
       error: errorCtx
         ? {
             message: errorCtx.error.message,
@@ -2086,6 +2250,7 @@ export class FlowRunner {
             step: errorCtx.step,
           }
         : undefined,
+      ...(scope ? { scope } : {}),
     };
 
     let mergedOptions: Record<string, unknown>;
@@ -2125,19 +2290,12 @@ export class FlowRunner {
         // configured defaults and merges the payload over them verbatim, so a
         // `${...}` captured in recorded data is neither substituted nor thrown
         // on — which the catch below would turn into a silently failed rollback.
-        const resolved = resolveTaskCall(
-          rec.taskName,
-          this.tasks,
-          rec.payload,
-          this.baseReferences,
-        );
-        const r = await this.executeTask(
-          resolved.classPath,
-          resolved.options,
-          this.baseReferences,
-          'rollback',
-          rec.taskName,
-        );
+        // The record's task name came from code: it resolves in the scope the
+        // record was created in.
+        const name = this.registry.resolveName(rec.taskName, rec.scope);
+        const refs = this.scopedFor(this.baseReferences, name);
+        const resolved = resolveTaskCall(name, this.tasks, rec.payload, refs);
+        const r = await this.executeTask(resolved.classPath, resolved.options, refs, 'rollback', name);
         if (r.success) {
           result.succeeded++;
         } else {
@@ -2246,6 +2404,7 @@ function harvestRollbacks(result: TaskResult, into: HarvestedRollback[]): void {
       taskName: result.rollback.taskName,
       payload: result.rollback.payload,
       fromFailedStep: !result.success,
+      ...(result.rollback.scope ? { scope: result.rollback.scope } : {}),
     });
   }
 }

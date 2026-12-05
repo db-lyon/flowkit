@@ -16,6 +16,9 @@ export {
   AgentToolSchema,
   AgentBudgetSchema,
   AgentDefinitionSchema,
+  SourceDefinitionSchema,
+  SourceNameSchema,
+  SOURCE_RELEASES,
   EngineConfigSchema,
 } from './config/schema.js';
 export type {
@@ -31,9 +34,23 @@ export type {
   AgentTool,
   AgentBudget,
   AgentDefinition,
+  SourceDefinition,
   EngineConfig,
 } from './config/schema.js';
 export { loadConfig, loadRawYaml, findConfigFile } from './config/loader.js';
+export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './config/sources.js';
+export type {
+  SourceProfile,
+  SourceOrigin,
+  HostSourceDefinition,
+  SectionHandler,
+  SectionResult,
+  ParsedManifest,
+  LockMode,
+  LoadSourcesOptions,
+  LoadedSource,
+  LoadedSources,
+} from './config/sources-types.js';
 export type { LoadConfigOptions, LoadedConfig } from './config/loader.js';
 export { findUnknownKeys, assertKnownKeys, UnknownConfigKeyError } from './config/strict.js';
 export type { UnknownConfigKey, FindUnknownKeysOptions } from './config/strict.js';
@@ -51,7 +68,14 @@ export type {
 export { ShellTask } from './task/shell-task.js';
 export type { ShellTaskOptions } from './task/shell-task.js';
 export { TaskRegistry } from './task/registry.js';
-export type { TaskConstructor, TaskDescription, TaskRegistryOptions } from './task/registry.js';
+export type {
+  TaskConstructor,
+  TaskDescription,
+  TaskRegistryOptions,
+  ClassPathCandidates,
+} from './task/registry.js';
+export { resolveName, sourceScope, findSourceFallbacks } from './task/names.js';
+export type { SourceAddress, SourceFallback, FallbackInput } from './task/names.js';
 export {
   TaskOptionsError,
   validateTaskOptions,

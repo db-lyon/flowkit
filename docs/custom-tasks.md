@@ -309,6 +309,14 @@ receive its own invocation signal. Agent and prompt tasks forward it to every
 LLM call and retry delay, so cancellation prevents later retry attempts. It is
 runtime context only and is not supported in YAML/configuration.
 
+`ctx.projectDir` is the root of the source the task runs in. flowkit sets it
+only in a [source](configuration.md#sources) scope; outside one, `ShellTask`
+ignores any `projectDir` the host context carries. Use `${path.x}` in
+options to name files in the source, and `this.call('x')` from a source task
+resolves `<source>:x` first. Options a task passes to `this.call()` or
+`this.step()` resolve `${path...}` in the caller's scope; other `${...}` text
+stays literal.
+
 Treat the context as read-only. Each task is handed its own derived context, so assigning a key inside a task (`this.ctx.cached = x`) does not reach the next step, another task, or a sub-agent. To share mutable state, put a mutable object on the context up front and write into that:
 
 ```typescript

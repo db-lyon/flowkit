@@ -104,7 +104,24 @@ function deepMerge(base: unknown, override: unknown): unknown
 | `FlowStepObjectSchema` | The same step fields as an unrefined `z.object`, for hosts to `.extend()` |
 | `FlowStepsSchema` | A `steps:` map keyed by step number |
 | `FlowDefinitionSchema` | Flow with description and steps |
-| `EngineConfigSchema` | Top-level config with `tasks` and `flows` |
+| `SourceDefinitionSchema` | One `sources:` entry; exactly one of `path`, `github`, `git` |
+| `SourceNameSchema` | A source name (`[A-Za-z0-9_-]+`, not `host`) |
+| `EngineConfigSchema` | Top-level config with `tasks`, `flows`, `agents` and `sources` |
+
+### `loadSources(config, options)`
+
+```typescript
+async function loadSources<T>(config: T, options: LoadSourcesOptions): Promise<LoadedSources<T>>
+```
+
+Fetches the config's `sources:` and merges their tasks, flows and agents in
+under `<namespace>:<name>`. `LoadSourcesOptions`: `configDir` (required),
+`filename`, `profile` (`SourceProfile`), `hostSources`, `localSources`,
+`lock` (`'auto'` default, `'refresh'`, `'frozen'`), `cacheDir`,
+`registeredTasks` and `logger`. `LoadedSources` holds `config`, `sources`,
+`aliases`, `sections`, `warnings` and `hostDir`. Pass it to
+`registry.useSources(loaded, profile?)`. See
+[Sources](configuration.md#sources).
 
 `refineFlowStep(schema)` applies the step target rule (exactly one of `task`
 or `flow`, or a `None` skip) to any step object schema, so a host manifest can
@@ -234,6 +251,8 @@ type ExecutionPhase =
 interface TaskContext {
   readonly executionPhase?: ExecutionPhase;
   logger?: Logger;
+  /** Root of the source the task runs in. Set only for tasks in a source. */
+  projectDir?: string;
   /** Cancels LLM work and retry backoff owned by this task invocation. */
   readonly signal?: AbortSignal;
   /** Run one composite child through the runner. Supplied by FlowRunner. */
@@ -322,7 +341,7 @@ class ShellTask extends BaseTask<ShellTaskOptions> {
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `command` | `string` | (required) | Shell command to execute |
-| `cwd` | `string` | `undefined` | Working directory |
+| `cwd` | `string` | `undefined` | Working directory. Inside a source, defaults to the source's `projectDir` |
 | `timeout` | `number` | `300000` | Timeout in milliseconds (5 min) |
 | `signal` | `AbortSignal` | `undefined` | Cancels this individual programmatic invocation; not representable in YAML |
 
@@ -388,8 +407,9 @@ class TaskRegistry {
 | `registerClassPath(path, ctor)` | Register by dotted class path |
 | `registerAll(entries)` | Bulk register by short name |
 | `registerClassPaths(entries)` | Bulk register by class path |
-| `new TaskRegistry({ baseDir? })` | `baseDir` is the folder unregistered class paths resolve from (default: `process.cwd()`) |
-| `resolve(nameOrPath)` | Look up a constructor. Falls back to dynamic filesystem import from `baseDir`. |
+| `new TaskRegistry({ baseDir?, sources?, aliases?, classPathCandidates?, hostDir? })` | `baseDir` is the folder unregistered class paths resolve from (default: `process.cwd()`). The rest address sources; prefer `useSources` |
+| `useSources(loaded, profile?)` | Address the sources `loadSources` returned: their folders, aliases and host folder. `profile` supplies `classPathCandidates` and `contextFor` |
+| `resolve(nameOrPath)` | Look up a constructor. A name that is not registered but is an alias resolves as its identity. Falls back to dynamic filesystem import from `baseDir`. |
 | `create(nameOrPath, ctx, opts)` | Resolve + instantiate in one call; omitted phase defaults to `task` |
 | `listRegistered()` | Return all registered names and class paths |
 | `describe(name, defs?)` | Class metadata folded with the configured definition. See below |
@@ -587,7 +607,8 @@ interface FlowRunnerConfig {
   hooks?: FlowRunnerHooks;
   logger?: Logger;
   conditionEvaluator?: ConditionEvaluator;
-  references?: Record<string, unknown>;
+  references?: Record<string, unknown>; // must not contain `path`, which is reserved
+  hostDir?: string; // folder of the host config, for ${path.host} and the host's ${path.x}
   agents?: Record<string, AgentDefinition>;
   nestedAgentTaskFactory?: NestedAgentTaskFactory;
   optionsScope?: 'flat' | 'step'; // default for how `params` reach steps; default 'flat'

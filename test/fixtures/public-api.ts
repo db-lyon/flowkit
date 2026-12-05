@@ -1,3 +1,15 @@
+import type {
+  HostSourceDefinition,
+  LoadedSource,
+  LoadedSources,
+  LoadSourcesOptions,
+  SourceProfile,
+  SourceFallback,
+  RollbackRecord,
+  EngineConfig,
+} from '@db-lyon/flowkit';
+import { findSourceFallbacks as rootFindSourceFallbacks, resolveName as rootResolveName } from '@db-lyon/flowkit';
+import { findSourceFallbacks as taskFindSourceFallbacks } from '@db-lyon/flowkit/task';
 import type { ShellTaskOptions as RootShellTaskOptions } from '@db-lyon/flowkit';
 import type { ShellTaskOptions as TaskShellTaskOptions } from '@db-lyon/flowkit/task';
 import type {
@@ -306,6 +318,38 @@ const strictKeys = rootFindUnknownKeys(RootStepCheckSchema, {}, { passthroughKey
 const strictKeys2 = configFindUnknownKeys(ConfigStepCheckSchema, {});
 const optionIssues = rootValidateTaskOptions(RootOptionSpecsSchema.parse({}), {});
 const records = [rootCollectRollbackRecords, taskCollectRollbackRecords];
+const sourceProfile: SourceProfile = {
+  manifest: 'ue-mcp.yml',
+  lockfile: 'ue-mcp-sources.lock',
+  classPathCandidates: (p, root) => [`${root}/dist/${p}.js`],
+  onSourceReady: (s: LoadedSource) => void s.file('skills'),
+  contextFor: () => ({}),
+};
+const sourceOptions: LoadSourcesOptions = {
+  configDir: '.',
+  profile: sourceProfile,
+  hostSources: { tripo: { path: 'x', manifest: 'm.yml' } satisfies HostSourceDefinition },
+  lock: 'frozen',
+};
+const loadedSources: LoadedSources | undefined = undefined;
+void sourceOptions;
+void loadedSources;
+function sourceNames(loaded: LoadedSources<EngineConfig>, runner: InstanceType<typeof RootFlowRunner>) {
+  const registry = new RootTaskRegistry().useSources(loaded, sourceProfile);
+  const identity: string = registry.resolveName('deploy', 'studio');
+  const scope: string = registry.scopeOf(identity);
+  const viaRoot: SourceFallback[] = rootFindSourceFallbacks(loaded, registry.registeredNames());
+  const viaTask: SourceFallback[] = taskFindSourceFallbacks(loaded, []);
+  const listed: SourceFallback[] = runner.fallbacks;
+  const fallback: string | undefined = registry.fallbackFor('studio:shell');
+  const rec: RollbackRecord = { taskName: 'undeploy', payload: {}, scope: 'studio' };
+  const scoped: Readonly<Record<string, unknown>> = registry.scopeContext('studio');
+  const projectDir: string | undefined = ({ projectDir: '/studio' } satisfies RootTaskContext).projectDir;
+  const hostDir: string | undefined = loaded.hostDir ?? registry.hostDir;
+  const resolved: string = registry.resolvePath('host:x', 'studio');
+  void [scope, viaRoot, viaTask, listed, fallback, rec, scoped, projectDir, rootResolveName('x', 'a'), hostDir, resolved];
+}
+void sourceNames;
 void PublicComposite;
 void publicPrimitives;
 void evaluatorCtx;

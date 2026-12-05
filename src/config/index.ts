@@ -16,6 +16,9 @@ export {
   AgentToolSchema,
   AgentBudgetSchema,
   AgentDefinitionSchema,
+  SourceDefinitionSchema,
+  SourceNameSchema,
+  SOURCE_RELEASES,
   EngineConfigSchema,
 } from './schema.js';
 
@@ -32,8 +35,22 @@ export type {
   AgentTool,
   AgentBudget,
   AgentDefinition,
+  SourceDefinition,
   EngineConfig,
 } from './schema.js';
+export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './sources.js';
+export type {
+  SourceProfile,
+  SourceOrigin,
+  HostSourceDefinition,
+  SectionHandler,
+  SectionResult,
+  ParsedManifest,
+  LockMode,
+  LoadSourcesOptions,
+  LoadedSource,
+  LoadedSources,
+} from './sources-types.js';
 
 export { loadConfig, loadRawYaml, findConfigFile } from './loader.js';
 export type { LoadConfigOptions, LoadedConfig } from './loader.js';
