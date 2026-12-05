@@ -267,6 +267,13 @@ export const AgentDefinitionSchema = z.object({
 /** `release:` values a `github` source accepts. */
 export const SOURCE_RELEASES = ['latest', 'latest_beta', 'previous'] as const;
 
+/** A URL or ref handed to git: a leading `-` would read as an option. */
+const gitArg = (field: string) =>
+  z
+    .string()
+    .min(1)
+    .refine((v) => !v.startsWith('-'), { message: `${field} cannot start with "-"` });
+
 /**
  * One external project. Exactly one of `path`, `github` or `git` says where it
  * lives; at most one of `ref`, `branch`, `tag`, `commit` or `release` pins a
@@ -277,13 +284,13 @@ export const SourceDefinitionSchema = z
     /** A folder, relative to the host config's folder. */
     path: z.string().min(1).optional(),
     /** A GitHub repository: `owner/repo` or a full URL. */
-    github: z.string().min(1).optional(),
+    github: gitArg('github').optional(),
     /** Any git URL `git fetch` accepts. */
-    git: z.string().min(1).optional(),
+    git: gitArg('git').optional(),
     /** Any ref `git fetch` accepts. */
-    ref: z.string().min(1).optional(),
-    branch: z.string().min(1).optional(),
-    tag: z.string().min(1).optional(),
+    ref: gitArg('ref').optional(),
+    branch: gitArg('branch').optional(),
+    tag: gitArg('tag').optional(),
     /** A full 40-character SHA. */
     commit: z
       .string()

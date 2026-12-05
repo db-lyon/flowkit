@@ -10,6 +10,7 @@ import {
   pruneCache,
   resolveSource,
   selectRelease,
+  sourceUrl,
   type FetchContext,
   type SpawnFn,
 } from '../../src/config/sources-fetch.js';
@@ -225,6 +226,40 @@ describe('host repository isolation', () => {
     expect(ceilings.length).toBeGreaterThan(2);
     for (const c of ceilings) expect(path.resolve(c!)).toBe(fs.realpathSync(tmp));
   });
+
+  it('drops the repository variables git exports to hooks', async () => {
+    const repoVars = [
+      'GIT_DIR',
+      'GIT_WORK_TREE',
+      'GIT_INDEX_FILE',
+      'GIT_OBJECT_DIRECTORY',
+      'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+      'GIT_COMMON_DIR',
+      'GIT_NAMESPACE',
+      'GIT_PREFIX',
+    ];
+    const envs: Array<Record<string, string | undefined>> = [];
+    const spawn: SpawnFn = async (cmd, _args, o) => {
+      if (cmd === 'git') envs.push(o.env);
+      throw Object.assign(new Error('x'), { stderr: 'nope' });
+    };
+    const env: Record<string, string> = { GITHUB_TOKEN: '', KEEP_ME: 'yes', git_dir: '/lower/case' };
+    for (const v of repoVars) env[v] = '/host/repo/.git';
+    await resolveSource({ git: 'https://example.com/a/b.git' }, ['x'], { ...ctx, env, spawn }).catch(() => undefined);
+    expect(envs.length).toBeGreaterThan(0);
+    for (const v of [...repoVars, 'git_dir']) expect(Object.keys(envs[0]!)).not.toContain(v);
+    expect(envs[0]!.KEEP_ME).toBe('yes');
+    // The caller's environment is not modified.
+    expect(env.GIT_DIR).toBe('/host/repo/.git');
+  });
+});
+
+describe('sourceUrl', () => {
+  it('does not double a trailing .git on github: owner/repo.git', () => {
+    expect(sourceUrl({ github: 'acme/repo.git' })).toBe('https://github.com/acme/repo.git');
+    expect(sourceUrl({ github: 'acme/repo' })).toBe('https://github.com/acme/repo.git');
+    expect(sourceUrl({ github: 'acme/repo.js' }, 'https://gh.test/')).toBe('https://gh.test/acme/repo.js.git');
+  });
 });
 
 describe('filesystem errors', () => {
@@ -307,6 +342,17 @@ describe('release', () => {
     expect(err.message).toContain('release latest');
     expect(err.message).not.toContain('tok_SECRET');
     expect(seen[0]!.Authorization).toBe('Bearer tok_SECRET');
+  });
+
+  it('wraps malformed release JSON in a source error naming chain, origin and pin', async () => {
+    const stub = (async () => new Response('not json{', { status: 200 })) as typeof fetch;
+    const rctx: FetchContext = { ...ctx, fetch: stub, githubApi: 'http://api.test' };
+    const err = await resolveSource({ github: 'acme/repo', release: 'latest' }, ['lib', 'x'], rctx).catch((e) => e);
+    expect(err).toBeInstanceOf(SourceFetchError);
+    expect(err.message).toContain('Source "lib:x"');
+    expect(err.message).toContain('https://github.com/acme/repo.git');
+    expect(err.message).toContain('release latest');
+    expect(err.message).toContain('malformed JSON');
   });
 
   it('rejects a release for a non-GitHub URL', async () => {

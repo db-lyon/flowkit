@@ -17,11 +17,17 @@ export class SourceFetchError extends Error {
   }
 }
 
+/**
+ * Environment variables. Spelled out rather than `NodeJS.ProcessEnv` so the
+ * published declarations do not need `@types/node`.
+ */
+export type Env = Record<string, string | undefined>;
+
 /** Runs a command. Injectable so tests can inspect argv and env. */
 export type SpawnFn = (
   command: string,
   args: string[],
-  options: { cwd?: string; env: NodeJS.ProcessEnv },
+  options: { cwd?: string; env: Env },
 ) => Promise<{ stdout: string; stderr: string }>;
 
 export const defaultSpawn: SpawnFn = (command, args, options) =>
@@ -61,7 +67,7 @@ export interface FetchContext {
   /** Where `github: owner/repo` is cloned from. Default `https://github.com`. */
   githubBase?: string;
   /** Default: `process.env`. */
-  env?: NodeJS.ProcessEnv;
+  env?: Env;
 }
 
 export interface ResolvedSource {
@@ -77,7 +83,9 @@ const SHA_RE = /^[0-9a-f]{40}$/i;
 export function sourceUrl(def: SourceDefinition, githubBase = DEFAULT_GITHUB_BASE): string {
   if (def.git !== undefined) return def.git;
   const gh = def.github!;
-  return /^[\w.-]+\/[\w.-]+$/.test(gh) ? `${githubBase.replace(/\/+$/, '')}/${gh}.git` : gh;
+  return /^[\w.-]+\/[\w.-]+$/.test(gh)
+    ? `${githubBase.replace(/\/+$/, '')}/${gh.replace(/\.git$/, '')}.git`
+    : gh;
 }
 
 /** The pin as written, e.g. `tag v1`, `release latest`; `default branch` when unpinned. */
@@ -149,8 +157,27 @@ function isGithubHost(url: string): boolean {
   }
 }
 
-async function gitEnv(ctx: FetchContext, url: string): Promise<NodeJS.ProcessEnv> {
-  const env: NodeJS.ProcessEnv = { ...(ctx.env ?? process.env), GIT_TERMINAL_PROMPT: '0' };
+/**
+ * Variables git exports to hooks that point at a repository. A host running
+ * flowkit from a git hook would otherwise have git act on its own repo.
+ */
+const GIT_REPO_VARS = new Set([
+  'GIT_DIR',
+  'GIT_WORK_TREE',
+  'GIT_INDEX_FILE',
+  'GIT_OBJECT_DIRECTORY',
+  'GIT_ALTERNATE_OBJECT_DIRECTORIES',
+  'GIT_COMMON_DIR',
+  'GIT_NAMESPACE',
+  'GIT_PREFIX',
+]);
+
+async function gitEnv(ctx: FetchContext, url: string): Promise<Env> {
+  const env: Env = { ...(ctx.env ?? process.env), GIT_TERMINAL_PROMPT: '0' };
+  // Case-insensitive: Windows variable names are.
+  for (const name of Object.keys(env)) {
+    if (GIT_REPO_VARS.has(name.toUpperCase())) delete env[name];
+  }
   // The cache usually sits inside the host's work tree. Stop repository
   // discovery at the cache's parent so git never reads the host repo's local
   // config (an actions/checkout Authorization header, insteadOf rules, ...).
@@ -295,7 +322,16 @@ async function releaseTag(
     const hint = kind === 'not-found' && !token ? ' (a private repository also answers 404 without a token)' : '';
     throw fail.error('release lookup', `GitHub API answered ${res.status} ${res.statusText}${hint}`, kind);
   }
-  const releases = (await res.json()) as Release[];
+  let releases: Release[];
+  try {
+    releases = (await res.json()) as Release[];
+  } catch (err) {
+    throw fail.error(
+      'release lookup',
+      `GitHub API answered with malformed JSON: ${err instanceof Error ? err.message : String(err)}`,
+      'unknown',
+    );
+  }
   const tag = selectRelease(Array.isArray(releases) ? releases : [], def.release!);
   if (!tag) throw fail.error('release lookup', `no release matches "${def.release}"`, 'not-found');
   return tag;

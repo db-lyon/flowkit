@@ -86,6 +86,21 @@ describe('sources schema', () => {
     expect(SourceDefinitionSchema.safeParse({ github: 'o/r' }).success).toBe(true);
   });
 
+  it('rejects a URL or ref that starts with "-", which git would read as an option', () => {
+    for (const def of [
+      { git: '--upload-pack=touch x' },
+      { github: '-o/r' },
+      { git: 'u', ref: '--foo' },
+      { git: 'u', branch: '-b' },
+      { git: 'u', tag: '-t' },
+    ]) {
+      const r = SourceDefinitionSchema.safeParse(def);
+      expect(r.success).toBe(false);
+      expect(r.error!.issues.map((i) => i.message).join('; ')).toMatch(/cannot start with "-"/);
+    }
+    expect(SourceDefinitionSchema.safeParse({ git: 'u', branch: 'feat-x' }).success).toBe(true);
+  });
+
   it('allows at most one pin, and none on a path source', () => {
     expect(SourceDefinitionSchema.safeParse({ git: 'u', tag: 'v1', branch: 'main' }).success).toBe(false);
     expect(SourceDefinitionSchema.safeParse({ github: 'o/r', tag: 'v1', release: 'latest' }).success).toBe(false);
