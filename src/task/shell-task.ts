@@ -327,22 +327,39 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
 }
 
 /**
- * bash on `PATH` for Windows, such as Git Bash, or undefined. The WSL launchers
+ * bash for Windows, such as Git Bash, or undefined. Looks on `PATH`; for a
+ * Git for Windows `Git\cmd` entry (all a default install puts on `PATH`) also
+ * in its `bin` and `usr\bin`; then in `%ProgramFiles%\Git`. The WSL launchers
  * (`System32\bash.exe`, `WindowsApps\bash.exe`) are skipped: they run the script
  * inside WSL, where Windows paths and the source's folder do not apply.
+ *
+ * `env` is a plain record, not `NodeJS.ProcessEnv`, so the published
+ * declarations do not need `@types/node`.
  */
-export function findWindowsBash(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const systemRoot = (env.SystemRoot ?? env.SYSTEMROOT ?? 'C:\\Windows').toLowerCase();
-  const dirs = (env.PATH ?? env.Path ?? '').split(';').filter(Boolean);
-  for (const dir of dirs) {
+export function findWindowsBash(
+  env: Record<string, string | undefined> = process.env,
+): string | undefined {
+  const get = (name: string) => {
+    const key = Object.keys(env).find((k) => k.toUpperCase() === name);
+    return key === undefined ? undefined : env[key];
+  };
+  const systemRoot = (get('SYSTEMROOT') ?? 'C:\\Windows').toLowerCase();
+  const isWsl = (dir: string) => {
     const lower = path.win32.normalize(dir).toLowerCase();
-    if (lower.startsWith(path.win32.join(systemRoot, 'system32')) || lower.includes('\\windowsapps')) {
-      continue;
+    return lower.startsWith(path.win32.join(systemRoot, 'system32')) || lower.includes('\\windowsapps');
+  };
+  const candidates: string[] = [];
+  for (const dir of (get('PATH') ?? '').split(';').filter(Boolean)) {
+    if (isWsl(dir)) continue;
+    candidates.push(path.win32.join(dir, 'bash.exe'));
+    if (/(^|\\)git\\cmd\\?$/i.test(path.win32.normalize(dir))) {
+      candidates.push(path.win32.join(dir, '..', 'bin', 'bash.exe'));
+      candidates.push(path.win32.join(dir, '..', 'usr', 'bin', 'bash.exe'));
     }
-    const candidate = path.win32.join(dir, 'bash.exe');
-    if (fs.existsSync(candidate)) return candidate;
   }
-  return undefined;
+  const programFiles = get('PROGRAMFILES');
+  if (programFiles) candidates.push(path.win32.join(programFiles, 'Git', 'bin', 'bash.exe'));
+  return candidates.find((c) => fs.existsSync(c));
 }
 
 /** The command line that runs `file` with bash, or throws when Windows has no bash on `PATH`. */
@@ -351,7 +368,7 @@ function bashCommand(file: string, label: string): string {
   const bash = findWindowsBash();
   if (!bash) {
     throw new Error(
-      `${label}: running "${file}" needs bash, and no bash was found on PATH ` +
+      `${label}: running "${file}" needs bash, and no bash was found on PATH or in %ProgramFiles%\\Git ` +
         `(WSL's bash.exe is not used). Put Git Bash's folder on PATH, or run the script ` +
         `with \`task: shell\` and an explicit command.`,
     );

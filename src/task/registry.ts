@@ -259,16 +259,27 @@ export class TaskRegistry {
    * A source's class path never falls back to the host's class paths or files:
    * the error names the source and the candidates tried. Anything else is a
    * host class path, loaded from `baseDir`.
+   *
+   * A name that is not registered but is an alias (see `aliases`) resolves as
+   * the identity it points to.
    */
   async resolve(classPathOrName: string): Promise<TaskConstructor> {
     const builtin =
       this.classPathMap.get(classPathOrName) ?? this.nameMap.get(classPathOrName);
     if (builtin) return builtin;
 
-    const source = sourceScope(classPathOrName, Object.keys(this.sourceMap));
-    if (source) return this.resolveInSource(classPathOrName, source);
+    const name = Object.hasOwn(this.aliasMap, classPathOrName)
+      ? this.aliasMap[classPathOrName]!
+      : classPathOrName;
+    if (name !== classPathOrName) {
+      const target = this.classPathMap.get(name) ?? this.nameMap.get(name);
+      if (target) return target;
+    }
 
-    return this.loadDynamic(classPathOrName);
+    const source = sourceScope(name, Object.keys(this.sourceMap));
+    if (source) return this.resolveInSource(name, source);
+
+    return this.loadDynamic(name);
   }
 
   private async resolveInSource(name: string, source: string): Promise<TaskConstructor> {

@@ -512,7 +512,9 @@ describe('.sh script targets', () => {
     async () => {
       const { runner } = await setup();
       const saved = process.env.PATH;
+      const savedProgramFiles = process.env.ProgramFiles;
       process.env.PATH = 'C:\\Windows\\System32';
+      process.env.ProgramFiles = path.join(tmp, 'no-program-files');
       try {
         const res = await runner.run({ flowName: 'lib:script' });
         expect(res.success).toBe(false);
@@ -522,6 +524,7 @@ describe('.sh script targets', () => {
         expect(msg).toContain('task: shell');
       } finally {
         process.env.PATH = saved;
+        process.env.ProgramFiles = savedProgramFiles;
       }
     },
   );
@@ -536,4 +539,32 @@ describe('.sh script targets', () => {
       path.win32.join(git, 'bash.exe'),
     );
   });
+
+  it.skipIf(process.platform !== 'win32')(
+    'findWindowsBash finds Git Bash from a default install that puts only Git\\cmd on PATH',
+    () => {
+      // A Git for Windows tree: cmd\git.exe on PATH, bash in bin\ and usr\bin\.
+      const gitRoot = path.join(tmp, 'Program Files', 'Git');
+      write(path.join(gitRoot, 'cmd', 'git.exe'), '');
+      write(path.join(gitRoot, 'usr', 'bin', 'bash.exe'), '');
+      const cmd = path.join(gitRoot, 'cmd');
+      const none = path.join(tmp, 'none');
+      expect(findWindowsBash({ PATH: cmd, SystemRoot: 'C:\\Windows', ProgramFiles: none })).toBe(
+        path.win32.join(gitRoot, 'usr', 'bin', 'bash.exe'),
+      );
+      write(path.join(gitRoot, 'bin', 'bash.exe'), '');
+      expect(findWindowsBash({ Path: `${cmd}\\`, SystemRoot: 'C:\\Windows', ProgramFiles: none })).toBe(
+        path.win32.join(gitRoot, 'bin', 'bash.exe'),
+      );
+      // Nothing on PATH: %ProgramFiles%\Git\bin\bash.exe.
+      expect(
+        findWindowsBash({ PATH: none, SystemRoot: 'C:\\Windows', ProgramFiles: path.join(tmp, 'Program Files') }),
+      ).toBe(path.win32.join(gitRoot, 'bin', 'bash.exe'));
+      expect(findWindowsBash({ PATH: none, SystemRoot: 'C:\\Windows', ProgramFiles: none })).toBeUndefined();
+      // The WSL launchers stay skipped.
+      const apps = path.join(tmp, 'WindowsApps');
+      write(path.join(apps, 'bash.exe'), '');
+      expect(findWindowsBash({ PATH: apps, SystemRoot: 'C:\\Windows', ProgramFiles: none })).toBeUndefined();
+    },
+  );
 });

@@ -409,7 +409,7 @@ class TaskRegistry {
 | `registerClassPaths(entries)` | Bulk register by class path |
 | `new TaskRegistry({ baseDir?, sources?, aliases?, classPathCandidates?, hostDir? })` | `baseDir` is the folder unregistered class paths resolve from (default: `process.cwd()`). The rest address sources; prefer `useSources` |
 | `useSources(loaded, profile?)` | Address the sources `loadSources` returned: their folders, aliases and host folder. `profile` supplies `classPathCandidates` and `contextFor` |
-| `resolve(nameOrPath)` | Look up a constructor. Falls back to dynamic filesystem import from `baseDir`. |
+| `resolve(nameOrPath)` | Look up a constructor. A name that is not registered but is an alias resolves as its identity. Falls back to dynamic filesystem import from `baseDir`. |
 | `create(nameOrPath, ctx, opts)` | Resolve + instantiate in one call; omitted phase defaults to `task` |
 | `listRegistered()` | Return all registered names and class paths |
 | `describe(name, defs?)` | Class metadata folded with the configured definition. See below |

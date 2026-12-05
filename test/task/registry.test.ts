@@ -211,6 +211,27 @@ describe('TaskRegistry', () => {
     expect(result).toBe(reg);
   });
 
+  it('resolve and create follow aliases from useSources', async () => {
+    const reg = new TaskRegistry().register('studio:bake', Stub).register('direct', Stub);
+    reg.useSources({ sources: {}, aliases: { bake: 'studio:bake', direct: 'studio:bake' } });
+    expect(await reg.resolve('bake')).toBe(Stub);
+    const task = await reg.create('bake', {}, {});
+    expect((await task.run()).data).toMatchObject({ ran: true });
+    // A name registered as written wins over an alias of the same name.
+    const Other = class extends StubTask {} as unknown as TaskConstructor;
+    reg.register('direct', Other);
+    expect(await reg.resolve('direct')).toBe(Other);
+  });
+
+  it('resolves an alias to a task in a source', async () => {
+    const reg = new TaskRegistry().register('shell', Stub);
+    reg.useSources({
+      sources: { lib: { root: path.dirname(fileURLToPath(import.meta.url)) } },
+      aliases: { run: 'lib:shell' },
+    });
+    expect(await reg.resolve('run')).toBe(Stub);
+  });
+
   it('prefers class_path over name when both match', async () => {
     class OtherTask extends BaseTask {
       get taskName() {
