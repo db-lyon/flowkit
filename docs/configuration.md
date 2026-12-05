@@ -703,7 +703,8 @@ written as `A:B:target` resolves in this order:
 
 A `.ts`, `.js` or `.mjs` file loads as a task class. A `.sh` file runs as
 `bash <file>` through `ShellTask` with its working directory set to the
-source's root; on Windows that needs bash on `PATH`. For any other extension,
+source's root. On Windows, flowkit uses Git Bash from `PATH`, from next to
+Git's `cmd` folder, or from `%ProgramFiles%\Git`. For any other extension,
 use `task: shell` with a command, for example
 `command: pwsh -File ${path.A:scripts/bake.ps1}`. A `.ts` task class needs a
 Node that runs TypeScript natively, or a loader the host registers.

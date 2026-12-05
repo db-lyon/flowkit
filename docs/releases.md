@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.19.0
 
 - **Breaking: `path` is a reserved reference namespace.** `${path.x}` used to
   stay literal when no `path` namespace was registered. It now resolves
@@ -20,7 +20,7 @@
   - Class paths, files and `${path.x}` resolve inside the source that wrote
     them. `${path.B:x}` reaches a nested source, and `${path.host:x}` the host
     config's folder. `.ts`, `.js` and `.mjs` targets load as task classes,
-    `.sh` runs through bash (on Windows, bash must be on `PATH`).
+    `.sh` runs through bash (on Windows, Git Bash).
   - `flowkit-sources.lock` records the commit each git source resolved to.
     Commit it and add `.flowkit/` to `.gitignore`. `lock: 'auto'` (default)
     resolves missing or stale entries, `'refresh'` re-resolves all, and
