@@ -3,7 +3,22 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { z } from 'zod';
-import { loadConfig } from '../../src/config/loader.js';
+import { findConfigFile, loadConfig } from '../../src/config/loader.js';
+
+describe('findConfigFile', () => {
+  it('terminates when a relative search misses', () => {
+    expect(() => findConfigFile('flowkit-missing-' + process.pid, '.')).toThrow(/Could not find/);
+  });
+
+  it('checks the filesystem root', () => {
+    const root = path.parse(process.cwd()).root;
+    expect(findConfigFile('.', root)).toBe(root);
+  });
+
+  it('finds a parent from a relative path', () => {
+    expect(findConfigFile('package.json', 'test/config')).toBe(path.resolve('package.json'));
+  });
+});
 
 const TestSchema = z.object({
   project: z.object({

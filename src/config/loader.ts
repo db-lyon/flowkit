@@ -9,13 +9,14 @@ import { assertKnownKeys, type FindUnknownKeysOptions } from './strict.js';
  * Walk up parent directories looking for `filename`.
  */
 export function findConfigFile(filename: string, startDir?: string): string {
-  let dir = startDir ?? process.cwd();
-  const root = path.parse(dir).root;
+  let dir = path.resolve(startDir ?? process.cwd());
 
-  while (dir !== root) {
+  while (true) {
     const candidate = path.join(dir, filename);
     if (fs.existsSync(candidate)) return candidate;
-    dir = path.dirname(dir);
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
   }
 
   throw new Error(`Could not find ${filename} in any parent directory`);
