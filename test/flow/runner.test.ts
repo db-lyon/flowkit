@@ -857,6 +857,23 @@ describe('FlowRunner failure boundaries', () => {
       steps: { '1': { task: 'first' }, '01': { task: 'second' } },
     }, new Set())).toThrow(/step number/);
   });
+
+  it('records one result and runs each failing observer once', async () => {
+    const calls: string[] = [];
+    const runner = makeRunner(
+      { pass: { class_path: 'test.Pass', options: {} } },
+      { f: { steps: { '1': { task: 'pass' } } } },
+      {},
+      {
+        afterStep: async () => { calls.push('after'); throw 'observer'; },
+        onStepError: async () => { calls.push('error'); throw new Error('secondary'); },
+      },
+    );
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.error?.message).toBe('observer');
+    expect(result.steps).toHaveLength(1);
+    expect(calls).toEqual(['after', 'error']);
+  });
 });
 
 // ---------------------------------------------------------------------------

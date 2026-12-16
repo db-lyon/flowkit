@@ -1763,6 +1763,26 @@ export class FlowRunner {
     // ---- main steps ----
     if (!flowError) {
       for (const planStep of executionPlan) {
+        // Observer failures must not append another copy of a completed step
+        // or call a failing observer again during error handling.
+        const afterStep = async (step: FlowStepResult) => {
+          try {
+            await this.hooks.afterStep?.(planStep, step);
+          } catch (err) {
+            if (!step.result || step.result.success) {
+              step.skipped = false;
+              delete step.skipReason;
+              step.result = { ...step.result, success: false, error: err instanceof Error ? err : new Error(String(err)) };
+            }
+          }
+        };
+        const onStepError = async (error: Error) => {
+          try {
+            await this.hooks.onStepError?.(planStep, error, completedSteps);
+          } catch (err) {
+            this.logger.warn({ err, step: planStep.stepNumber }, 'onStepError failed');
+          }
+        };
         // Resolve conditional execution (`when:`) at run time.
         let conditionMet = true;
         let conditionError: Error | undefined;
@@ -1790,14 +1810,14 @@ export class FlowRunner {
             result: { success: false, error: conditionError },
           };
           completedSteps.push(sr);
-          await this.hooks.afterStep?.(planStep, sr);
+          await afterStep(sr);
           if (planStep.ignore_failure) {
             sr.ignoredFailure = true;
             continue;
           }
           flowError = conditionError;
           flowErrorStepName = planStep.name;
-          await this.hooks.onStepError?.(planStep, conditionError, completedSteps);
+          await onStepError(conditionError);
           break;
         }
 
@@ -1811,7 +1831,13 @@ export class FlowRunner {
             skipReason: planStep.skipped ? 'static' : 'when',
           };
           completedSteps.push(sr);
-          await this.hooks.afterStep?.(planStep, sr);
+          await afterStep(sr);
+          if (sr.result?.error) {
+            flowError = sr.result.error;
+            flowErrorStepName = planStep.name;
+            await onStepError(flowError);
+            break;
+          }
           continue;
         }
 
@@ -1845,7 +1871,7 @@ export class FlowRunner {
               sr.result = { success: false, error: (verdict.error ?? verdict.evalError)! };
             }
             completedSteps.push(sr);
-            await this.hooks.afterStep?.(planStep, sr);
+            await afterStep(sr);
             if (sr.skipped) continue;
             // A check that could not be evaluated fails like a `when:` that
             // throws, and honours ignore_failure. A fired `error` check is a
@@ -1856,16 +1882,16 @@ export class FlowRunner {
             }
             flowError = sr.result!.error!;
             flowErrorStepName = planStep.name;
-            await this.hooks.onStepError?.(planStep, flowError, completedSteps);
+            await onStepError(flowError);
             break;
           }
         }
 
-        await this.hooks.beforeStep?.(planStep);
         const stepStart = Date.now();
         let nestedChecks: CheckOutcome[] | undefined;
 
         try {
+          await this.hooks.beforeStep?.(planStep);
           let stepResult: FlowStepResult;
 
           if (planStep.type === 'task') {
@@ -1939,7 +1965,7 @@ export class FlowRunner {
           const stepChecks = [...stepFired, ...(nestedChecks ?? [])];
           if (stepChecks.length > 0) stepResult.checks = stepChecks;
           completedSteps.push(stepResult);
-          await this.hooks.afterStep?.(planStep, stepResult);
+          await afterStep(stepResult);
 
           if (!stepResult.result?.success) {
             if (planStep.ignore_failure) {
@@ -1953,7 +1979,7 @@ export class FlowRunner {
             flowError =
               stepResult.result?.error ?? new Error(`Step ${planStep.name} failed`);
             flowErrorStepName = planStep.name;
-            await this.hooks.onStepError?.(planStep, flowError, completedSteps);
+            await onStepError(flowError);
             break;
           }
         } catch (error) {
@@ -1969,7 +1995,7 @@ export class FlowRunner {
           completedSteps.push(sr);
           if (planStep.ignore_failure) {
             sr.ignoredFailure = true;
-            await this.hooks.afterStep?.(planStep, sr);
+            await afterStep(sr);
             this.logger.info(
               { step: planStep.stepNumber, task: planStep.name },
               `Step ${planStep.name} threw but ignore_failure is set; continuing`,
@@ -1978,7 +2004,7 @@ export class FlowRunner {
           }
           flowError = err;
           flowErrorStepName = planStep.name;
-          await this.hooks.onStepError?.(planStep, err, completedSteps);
+          await onStepError(err);
           break;
         }
       }
