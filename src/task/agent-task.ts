@@ -16,7 +16,7 @@ import {
   type AgentRetryOptions,
 } from './llm-runner.js';
 import { validateJson, formatErrors } from './json-schema.js';
-import { preview, truncate } from './redact.js';
+import { truncate } from './redact.js';
 import { mapLimit } from './concurrency.js';
 import {
   createLedger,
@@ -224,7 +224,7 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
       chargeLedger(ledger, (resp.usage?.inputTokens ?? 0) + (resp.usage?.outputTokens ?? 0));
 
     this.logger.debug(
-      { model, tools: toolDefs.map((t) => t.name), prompt: preview(prompt) },
+      { model, tools: toolDefs.map((t) => t.name) },
       'agent: starting loop',
     );
 
@@ -371,7 +371,7 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
       }
     }
 
-    this.logger.debug({ tool: name, args }, 'agent: invoking tool');
+    this.logger.debug({ tool: name }, 'agent: invoking tool');
 
     try {
       let result: TaskResult;

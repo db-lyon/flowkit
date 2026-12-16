@@ -7,7 +7,6 @@ import {
   type AgentRunFields,
   type AgentRetryOptions,
 } from './llm-runner.js';
-import { preview } from './redact.js';
 
 export interface AgentPromptOptions extends AgentRunFields, AgentRetryOptions {
   /** User prompt. Required. */
@@ -67,7 +66,7 @@ export class AgentPromptTask extends BaseTask<AgentPromptOptions> {
     }
 
     this.logger.debug(
-      { model: this.options.model, prompt: preview(this.options.prompt) },
+      { model: this.options.model },
       'agent_prompt: calling LLM',
     );
 

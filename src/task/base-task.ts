@@ -409,7 +409,7 @@ export abstract class BaseTask<TOpts = Record<string, unknown>> {
   async run(): Promise<TaskResult> {
     const startTime = Date.now();
 
-    this.logger.debug({ options: this.options }, `Starting task: ${this.taskName}`);
+    this.logger.debug(`Starting task: ${this.taskName}`);
 
     try {
       this.validate();

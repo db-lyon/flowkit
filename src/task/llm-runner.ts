@@ -160,7 +160,7 @@ export async function runCompletion(
     }
     repairsLeft--;
     logger.warn(
-      { errors: coerced.errors, repairsLeft },
+      { repairsLeft },
       'LLM structured output failed validation; requesting repair',
     );
     history = [
@@ -197,7 +197,7 @@ async function callWithRetry(
       if (!canRetry) break;
       const delay = cfg.retryDelay * 2 ** attempt;
       logger.warn(
-        { attempt: attempt + 1, nextDelayMs: delay, error: lastErr.message },
+        { attempt: attempt + 1, nextDelayMs: delay },
         'LLM call failed; retrying',
       );
       await sleep(delay, req.signal);

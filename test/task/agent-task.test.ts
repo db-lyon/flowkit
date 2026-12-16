@@ -46,6 +46,21 @@ function makeTask(opts: Record<string, unknown>, ctx: Partial<TaskContext>) {
 }
 
 describe('AgentTask', () => {
+  it('excludes prompt and tool arguments from debug logs', async () => {
+    const debug = vi.fn();
+    const logger: Logger = { debug, info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: () => logger };
+    const { provider } = scripted([
+      toolTurn('1', 'work', { key: 'private-argument' }), finalTurn('done'),
+    ]);
+    const result = await makeTask(
+      { prompt: 'private-prompt', tools: [{ name: 'work' }] },
+      { llm: provider, logger, agentTools: { work: () => 'ok' } },
+    ).run();
+    expect(result.success).toBe(true);
+    expect(debug).toHaveBeenCalledWith({ tool: 'work' }, 'agent: invoking tool');
+    expect(JSON.stringify(debug.mock.calls)).not.toContain('private-');
+  });
+
   it('does not retry a provider error when host retryOn returns false', async () => {
     let attempts = 0;
     const provider: LLMProvider = {
