@@ -6,6 +6,7 @@ on:
 
 jobs:
   publish:
+    concurrency: publish-flowkit
     runs-on: ubuntu-latest
     permissions:
       # write: the post-publish step pushes a git tag and cuts a GitHub Release.
@@ -16,6 +17,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
@@ -25,15 +28,7 @@ jobs:
       - name: Check if version changed
         id: version
         run: |
-          LOCAL=$(node -p "require('./package.json').version")
-          PUBLISHED=$(npm view @db-lyon/flowkit version 2>/dev/null || echo "0.0.0")
-          echo "local=$LOCAL" >> "$GITHUB_OUTPUT"
-          echo "published=$PUBLISHED" >> "$GITHUB_OUTPUT"
-          if [ "$LOCAL" != "$PUBLISHED" ]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "changed=false" >> "$GITHUB_OUTPUT"
-          fi
+          node scripts/release.mjs check >> "$GITHUB_OUTPUT"
 
       # Trusted publishing requires npm CLI 11.5.1+, newer than the npm bundled
       # with setup-node. Pinned to the 11 line on purpose: `npm@latest` moved to
@@ -61,18 +56,8 @@ jobs:
       - run: npm publish --access=public --provenance
         if: steps.version.outputs.changed == 'true'
 
-      # On a real version bump, tag the published commit and cut a GitHub
-      # Release with auto-generated notes. Keeps tags/Releases in lockstep
-      # with npm without a separate tag-push trigger.
       - name: Tag and create GitHub Release
-        if: steps.version.outputs.changed == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          # The runner has no git identity; annotated tags need one.
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          V="v${{ steps.version.outputs.local }}"
-          git tag -a "$V" -m "$V"
-          git push origin "$V"
-          gh release create "$V" --title "$V" --generate-notes
+          PUBLISHED_NOW: ${{ steps.version.outputs.changed }}
+        run: node scripts/release.mjs finish
