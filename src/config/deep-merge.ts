@@ -21,7 +21,7 @@ export function deepMerge(base: unknown, override: unknown): unknown {
       const annotation = (override as unknown as MergeAnnotated).__merge;
       if (annotation === 'append') {
         const cleaned = override.filter(
-          (item) => typeof item !== 'object' || !(item as MergeAnnotated).__merge,
+          (item) => item === null || typeof item !== 'object' || !(item as MergeAnnotated).__merge,
         );
         return [...base, ...cleaned];
       }
@@ -33,7 +33,13 @@ export function deepMerge(base: unknown, override: unknown): unknown {
     const result: Record<string, unknown> = { ...base };
     for (const key of Object.keys(override)) {
       if (key === '__merge') continue;
-      result[key] = deepMerge(result[key], (override as Record<string, unknown>)[key]);
+      const prior = Object.hasOwn(result, key) ? result[key] : undefined;
+      Object.defineProperty(result, key, {
+        value: deepMerge(prior, override[key]),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
     }
     return result;
   }

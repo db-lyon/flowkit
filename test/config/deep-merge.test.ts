@@ -2,6 +2,16 @@ import { describe, it, expect } from 'vitest';
 import { deepMerge } from '../../src/config/deep-merge.js';
 
 describe('deepMerge', () => {
+  it('preserves null items during append', () => {
+    expect(deepMerge([1], Object.assign([null], { __merge: 'append' }))).toEqual([1, null]);
+  });
+
+  it('keeps special keys as own data properties', () => {
+    const value = deepMerge({}, { ['__proto__']: { label: 'data' } }) as object;
+    expect(Object.getPrototypeOf(value)).toBe(Object.prototype);
+    expect(Object.hasOwn(value, '__proto__')).toBe(true);
+  });
+
   it('merges flat objects', () => {
     expect(deepMerge({ a: 1, b: 2 }, { b: 3, c: 4 })).toEqual({ a: 1, b: 3, c: 4 });
   });
