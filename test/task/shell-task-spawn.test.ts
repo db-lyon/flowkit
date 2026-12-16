@@ -327,6 +327,16 @@ describe('ShellTask spawn boundaries', () => {
     );
   });
 
+  it('hides the shell window on Windows', async () => {
+    const child = processStub(311);
+    spawnMock.mockReturnValueOnce(child);
+    const resultPromise = new ShellTask({}, { command: 'echo hi' }).run();
+    child.emit('close', 0, null);
+
+    await expect(resultPromise).resolves.toMatchObject({ success: true });
+    expect(spawnMock).toHaveBeenCalledWith('echo hi', expect.objectContaining({ windowsHide: true }));
+  });
+
   it('settles a no-signal timeout when its kill emits error without close', async () => {
     const child = processStub(801);
     spawnMock.mockReturnValueOnce(child);

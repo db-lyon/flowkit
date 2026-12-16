@@ -92,6 +92,9 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
         cwd,
         shell: true,
         stdio: ['ignore', 'pipe', 'pipe'],
+        // A host with no console of its own (a daemon, a service) would otherwise
+        // give every Windows shell step a visible console window. No-op elsewhere.
+        windowsHide: true,
         // A signal-bearing POSIX invocation gets its own process group so its
         // shell and ordinary descendants can be terminated together. Keep the
         // legacy spawn behavior unchanged when no signal was supplied.
