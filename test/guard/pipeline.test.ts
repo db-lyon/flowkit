@@ -20,6 +20,17 @@ function registryOf(...guards: Guard<Ctx, unknown>[]): GuardRegistry<Ctx, unknow
 }
 
 describe('runGuarded', () => {
+  it('preserves guard instance state between hooks', async () => {
+    class StatefulGuard {
+      name = 'stateful';
+      method = '';
+      async before(ctx: Ctx) { this.method = ctx.method; }
+      async after() { return this.method; }
+    }
+    const guards = registryOf(new StatefulGuard());
+    expect(await runGuarded(makeCtx('save'), guards, async () => 1)).toBe('save');
+  });
+
   it('is a pass-through when the registry is empty', async () => {
     const invoke = vi.fn(async () => ({ ok: true }));
     const out = await runGuarded(makeCtx('save'), registryOf(), invoke);

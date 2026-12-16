@@ -41,9 +41,9 @@ export async function runGuarded<Ctx extends GuardContext, TResult>(
   let result = (await invoke()) as TResult;
 
   for (let i = applicable.length - 1; i >= 0; i--) {
-    const after = applicable[i].after;
-    if (!after) continue;
-    const replaced = await after(ctx, result);
+    const guard = applicable[i];
+    if (!guard.after) continue;
+    const replaced = await guard.after(ctx, result);
     if (replaced !== undefined) result = replaced as TResult;
   }
 
