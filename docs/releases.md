@@ -1,5 +1,23 @@
 # Release notes
 
+## 0.20.0
+
+### Upgrade checklist
+
+- Use nonnegative safe integers for step numbers. Replace quoted keys such as `"01"` with unique numbers and update any references. Flowkit rejects ambiguous keys during validation and planning.
+- Give each DAG node a unique ID. `topologicalSort` throws `DuplicateNodeError` when IDs repeat.
+- Review retry settings on nested flows. A retry now reruns the child flow, including steps that already succeeded. Remove retries where repeating the work would be unsafe.
+- Supply reference namespaces and values as own properties. Inherited properties no longer resolve.
+
+### Fixes
+
+- Rollback now includes partial work from earlier attempts, nested flows and composite tasks. Step results report the actual attempt count and expose failed attempts in `previousAttempts`.
+- A failing step hook no longer duplicates the step in the run history. Class-based guards retain `this` in their `after` methods.
+- Agent budgets count provider-reported usage for each schema repair. Reaching the limit fails the step. Calls already in flight can exceed the budget.
+- Task debug logs omit options, prompts and tool arguments.
+- Configuration searches stop at the filesystem root. Appending arrays preserves null items.
+- Deep DAGs no longer depend on the JavaScript call stack. Shell tasks scan each new output chunk once, even on long lines.
+
 ## 0.19.0
 
 - **Breaking: `path` is a reserved reference namespace.** `${path.x}` used to
