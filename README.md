@@ -1,444 +1,122 @@
 # @db-lyon/flowkit
 
-YAML-configured task and flow orchestration engine for Node.js.
+Run YAML-defined flows from inside your Node.js app. You write tasks as classes, and flows string them together in layered YAML, so each environment or developer can change a flow without touching the shared file.
 
-Define reusable **tasks** and compose them into **flows** using declarative YAML. Flowkit handles config layering, task resolution, sequential execution, nested flows, lifecycle hooks, and more.
-
-## Install
+No server or database: flowkit runs in your process, which suits CLIs, editor integrations and MCP servers.
 
 ```bash
-npm install @db-lyon/flowkit
+npm install @db-lyon/flowkit   # Node.js 20+
 ```
-
-Requires Node.js >= 20.
 
 ## Quick start
 
-**1. Define your config** (`pipeline.yml`):
-
 ```yaml
+# pipeline.yml
 tasks:
-  build:
-    class_path: tasks.Build
-    description: Compile the project
+  foo:
+    class_path: tasks.Foo   # loads tasks/Foo.ts or tasks/Foo.js
     options:
-      target: production
-
-  test:
-    class_path: tasks.Test
-    description: Run the test suite
-
-  deploy:
-    class_path: tasks.Deploy
-    description: Deploy artifacts
+      mode: a
 
 flows:
-  ci:
-    description: Build, test, deploy
+  main:
     steps:
-      1:
-        task: build
-      2:
-        task: test
-      3:
-        task: deploy
-        options:
-          environment: staging
+      10: { task: foo }
 ```
 
-**2. Create a task** (`tasks/Build.ts`):
-
 ```typescript
+// tasks/Foo.ts
 import { BaseTask, type TaskResult } from '@db-lyon/flowkit';
 
-interface BuildOptions {
-  target: string;
-}
-
-export default class Build extends BaseTask<BuildOptions> {
-  get taskName() { return 'build'; }
-
-  protected validate() {
-    if (!this.options.target) throw new Error('target is required');
-  }
+export default class Foo extends BaseTask<{ mode: string }> {
+  get taskName() { return 'foo'; }
 
   async execute(): Promise<TaskResult> {
-    this.logger.info(`Building for ${this.options.target}`);
-    // ... do work ...
-    return { success: true, data: { target: this.options.target } };
+    return { success: true, data: { mode: this.options.mode } };
   }
 }
 ```
 
-**3. Run it**:
-
 ```typescript
-import {
-  loadConfig,
-  EngineConfigSchema,
-  TaskRegistry,
-  FlowRunner,
-} from '@db-lyon/flowkit';
+// run.ts
+import { loadConfig, EngineConfigSchema, TaskRegistry, FlowRunner } from '@db-lyon/flowkit';
 
-const { config } = loadConfig({
-  filename: 'pipeline.yml',
-  schema: EngineConfigSchema,
-  configDir: './config',
-});
+const { config, configDir } = loadConfig({ filename: 'pipeline.yml', schema: EngineConfigSchema, envVar: 'APP_ENV' });
+const registry = new TaskRegistry({ baseDir: configDir });
+const runner = new FlowRunner({ tasks: config.tasks, flows: config.flows, registry, context: {} });
 
-const registry = new TaskRegistry();
-// Tasks with class_path like "tasks.Build" are resolved dynamically
-// from the filesystem (tasks/Build.ts), or register them explicitly:
-// registry.register('build', Build);
-
-const runner = new FlowRunner({
-  tasks: config.tasks,
-  flows: config.flows,
-  registry,
-  context: { logger: console },
-});
-
-const result = await runner.run({ flowName: 'ci' });
+const result = await runner.run({ flowName: 'main' });
 console.log(result.success); // true
 ```
 
-## Features
+Node 22.18 and later load `.ts` tasks directly; on older versions, compile them to `.js` first. [Getting started](docs/getting-started.md) walks through it step by step.
 
-### YAML-driven configuration
+## Layering
 
-Define tasks and flows in YAML. Each task references a `class_path` (resolved to a file on disk or a registered constructor) and can carry default `options`. Flows are ordered sequences of steps that reference tasks or other flows.
-
-### Config layering
-
-The config loader merges multiple YAML files in order:
-
-```
-defaults (code)  →  pipeline.yml  →  pipeline.staging.yml  →  pipeline.local.yml
-```
-
-```typescript
-const { config } = loadConfig({
-  filename: 'pipeline.yml',
-  schema: EngineConfigSchema,
-  env: 'staging',          // loads pipeline.staging.yml overlay
-  configDir: './config',
-});
-```
-
-Environment overlays and `.local.yml` files let you customize per-environment or per-developer without touching the base config. See [docs/configuration.md](docs/configuration.md).
-
-### Custom tasks
-
-Extend `BaseTask` to create your own tasks. The lifecycle is: `validate()` → `execute()` → result with timing. Exceptions are caught and returned as `{ success: false }` automatically.
-
-```typescript
-class MyTask extends BaseTask<MyOptions> {
-  get taskName() { return 'my_task'; }
-  async execute(): Promise<TaskResult> {
-    return { success: true };
-  }
-}
-```
-
-See [docs/custom-tasks.md](docs/custom-tasks.md).
-
-### Built-in ShellTask
-
-Run shell commands without writing a custom task class:
+Steps are numbered, and each YAML layer changes them by number.
 
 ```yaml
+# pipeline.yml: committed
 tasks:
-  lint:
-    class_path: shell
-    options:
-      command: npm run lint
-      cwd: /path/to/project
-      timeout: 60000
-```
+  foo: { class_path: tasks.Foo }
+  bar: { class_path: tasks.Bar }
+  baz: { class_path: tasks.Baz, options: { mode: a } }
 
-Register it in your registry:
-
-```typescript
-import { ShellTask } from '@db-lyon/flowkit';
-registry.register('shell', ShellTask as any);
-```
-
-Existing YAML consumers need no change. To cancel one programmatic invocation,
-pass an invocation-specific `AbortSignal`:
-
-```typescript
-const controller = new AbortController();
-const result = await new ShellTask({}, {
-  command: 'npm run build',
-  signal: controller.signal,
-}).run();
-```
-
-### AI agents
-
-Run LLM calls as steps. Flowkit has **no SDK dependencies** — you wire a
-model-agnostic `LLMProvider` onto the task context as `ctx.llm`, and two tasks
-consume it:
-
-- `agent_prompt` (`AgentPromptTask`) — single-shot prompt, with optional
-  JSON-Schema structured output (validated, with a repair re-prompt).
-- `agent` (`AgentTask`) — a tool-calling loop. Tools reference flowkit tasks,
-  flows, or other agents (or context handlers), gated by an allowlist and
-  per-tool argument validation. Multiple tool calls in a turn (including
-  parallel sub-agents) run concurrently under a cap.
-
-Reusable agents live under an `agents:` root key and run as flow steps or as
-other agents' tools, with mandatory budgets (`maxIterations`, `tokenBudget`,
-`maxAgentDepth`). Iteration and concurrency live in the agent runtime, so a flow
-stays a sequential spine with no `loop:` or parallel-step primitive.
-
-Hosts can optionally pass `nestedAgentTaskFactory` to `FlowRunner` to control the
-task object used only for configured sub-agents invoked through `agent:` tools.
-When omitted, Flowkit behaves as if it constructed `new AgentTask(ctx, options)`.
-Agents run directly as flow steps still use the normal registry path.
-
-```yaml
-tasks:
-  extract:
-    class_path: agent_prompt
-    options:
-      prompt: "Pull the ticket fields from:\n${steps.1.text}"
-      schema:
-        type: object
-        required: [title, priority]
-        properties:
-          title: { type: string }
-          priority: { type: string, enum: [low, medium, high] }
-```
-
-Every call is hardened by a shared core: per-call `timeout` (with provider
-abort), `retries` with exponential backoff, structured-output validation +
-repair, and output-size caps. See [docs/ai-agents.md](docs/ai-agents.md).
-
-### Nested flows
-
-A step can reference another flow instead of a task:
-
-```yaml
 flows:
-  ci:
-    description: CI pipeline
+  main:
     steps:
-      1: { task: build }
-      2: { task: test }
+      10: { task: foo }
+      20: { task: bar }
+      30: { task: baz }
+```
 
-  release:
-    description: Full release
+```yaml
+# pipeline.staging.yml: added when APP_ENV=staging
+tasks:
+  qux: { class_path: tasks.Qux }
+
+flows:
+  main:
     steps:
-      1: { flow: ci }
-      2: { task: deploy }
+      25: { task: qux }              # new step between bar and baz
+      30: { options: { mode: b } }   # same step, different option
 ```
-
-A flow step's `options` override the options of tasks **inside** the nested
-flow, keyed by task name. Precedence, low → high: task default → enclosing-flow
-override → step's own inline options → runtime `params`.
 
 ```yaml
-release:
-  steps:
-    1:
-      flow: ci
-      options:
-        test: { coverage: 90 } # overrides the `test` task's options inside `ci`
-    2: { task: deploy }
+# pipeline.local.yml: uncommitted, just for you
+flows:
+  main:
+    steps:
+      10: { task: None }             # switch off foo
 ```
 
-### Step-scoped runtime options
+With `APP_ENV=staging` on your machine, `main` runs:
 
-Runtime `params` reach every step by default. Opt in with `options_scope: step`
-(on the flow, the runner, or the run) to address them per step, by task name or
-by step path:
-
-```typescript
-await runner.run({
-  flowName: 'release',
-  optionsScope: 'step',
-  params: { deploy: { environment: 'prod' }, '2/1': { coverage: 90 } },
-});
+```text
+10  foo   off (local)
+20  bar
+25  qux   (staging)
+30  baz   mode: b (staging)
 ```
 
-A selector that matches no step fails the run before anything starts. See
-[docs/configuration.md](docs/configuration.md#step-scoped-runtime-options).
+Flows can also come from other repositories, pinned by a lockfile. See [Sources](docs/sources.md).
 
-### Conditional steps (`when`)
+## Scope
 
-A step runs only when its `when` is truthy. It accepts a boolean, or a string
-expression evaluated at run time. With no `conditionEvaluator` configured, a
-string is resolved for `${...}` references and tested for truthiness; supply a
-`conditionEvaluator` to plug in a real expression language. A falsy result skips
-the step (`skipReason: 'when'`) without failing the flow.
-
-```yaml
-steps:
-  1: { task: build }
-  2: { task: deploy, when: '${steps.1.shouldDeploy}' }
-  3: { task: notify, when: false }
-```
-
-```typescript
-new FlowRunner({
-  // ...
-  conditionEvaluator: (expr, ctx) => evalMyDsl(expr, ctx), // ctx: { steps, params, context, error }
-});
-```
-
-### Preflight checks
-
-Flows and steps can declare `checks` evaluated by the same condition evaluator.
-A fired check errors (before the step starts), skips, or warns:
-
-```yaml
-steps:
-  1:
-    task: import
-    checks:
-      - { when: "editor.has_modal_dialog", action: error, message: A modal dialog is open. }
-```
-
-`runner.preflight(flowName, params)` evaluates every check without running
-anything and reports each step as `run`, `skip`, `error` or `unknown`. See
-[docs/configuration.md](docs/configuration.md#preflight-checks).
-
-### Continue on failure (`ignore_failure`)
-
-By default any failed step aborts the flow. Mark a step `ignore_failure: true`
-to record the failure but keep going (the step result has `ignoredFailure: true`).
-
-```yaml
-steps:
-  1: { task: deploy }
-  2: { task: publish_release_notes, ignore_failure: true }
-  3: { task: announce }
-```
-
-### Skip steps
-
-Skip by task name or step number:
-
-```typescript
-await runner.run({ flowName: 'release', skip: ['deploy'] });
-await runner.run({ flowName: 'release', skip: ['2'] });
-```
-
-Or mark a step as permanently skipped in YAML:
-
-```yaml
-steps:
-  3:
-    task: None   # or `flow: None` for a step that ran a flow
-```
-
-### Plan mode
-
-Preview the execution plan without running anything:
-
-```typescript
-const result = await runner.run({ flowName: 'ci', plan: true });
-result.steps.forEach(s =>
-  console.log(`${s.stepNumber}: [${s.type}] ${s.name}${s.skipped ? ' (skip)' : ''}`)
-);
-```
-
-Pass `expandNestedFlows: true` to recursively expand nested-flow steps into
-their child steps, each annotated with a hierarchical `path` (e.g. `2/1`):
-
-```typescript
-await runner.run({ flowName: 'release', plan: true, expandNestedFlows: true });
-```
-
-### Composite tasks
-
-A task whose children depend on its input runs each child with `this.step()`.
-Children go through the runner like flow steps (recorded under the parent,
-retried, validated, rolled back), under a flow or on their own via `runTask`.
-An optional static `expand()` lists the children for plans without running
-them. See [docs/custom-tasks.md](docs/custom-tasks.md#composite-tasks).
-
-```typescript
-async execute() {
-  for (const file of this.options.files) {
-    const r = await this.step('asset.import', { file });
-    if (!r.success) return r;
-  }
-  return { success: true };
-}
-```
-
-### Lifecycle hooks
-
-Attach hooks to observe or react to flow execution:
-
-```typescript
-const runner = new FlowRunner({
-  // ...
-  hooks: {
-    beforeRun: async (flowName, plan) => { /* ... */ },
-    beforeStep: async (step) => { /* ... */ },
-    afterStep: async (step, result) => { /* ... */ },
-    onStepError: async (step, error, completed) => { /* ... */ },
-    afterRun: async (result) => { /* ... */ },
-  },
-});
-```
-
-`beforeRun`/`afterRun` fire once for the top-level flow. `beforeStep`/`afterStep` fire for every step including those inside nested flows.
-
-### DAG utilities
-
-Topological sort with cycle and missing-dependency detection:
-
-```typescript
-import { topologicalSort } from '@db-lyon/flowkit';
-
-const sorted = topologicalSort([
-  { id: 'a', dependencies: [], data: null },
-  { id: 'b', dependencies: ['a'], data: null },
-  { id: 'c', dependencies: ['a', 'b'], data: null },
-]);
-// sorted: [a, b, c]
-```
-
-Throws `CircularDependencyError` or `MissingDependencyError` on invalid graphs.
-
-### Logger interface
-
-Flowkit accepts any logger that implements the `Logger` interface (compatible with pino, winston, etc.):
-
-```typescript
-interface Logger {
-  debug(...args: unknown[]): void;
-  info(...args: unknown[]): void;
-  warn(...args: unknown[]): void;
-  error(...args: unknown[]): void;
-  child(bindings: Record<string, unknown>): Logger;
-}
-```
-
-Pass it via the task context or flow runner config. A `noopLogger` is used by default.
-
-## Sub-path exports
-
-```typescript
-import { loadConfig } from '@db-lyon/flowkit/config';
-import { BaseTask, TaskRegistry } from '@db-lyon/flowkit/task';
-import { FlowRunner } from '@db-lyon/flowkit/flow';
-import { topologicalSort } from '@db-lyon/flowkit/dag';
-```
+Steps run one after another, and a run doesn't survive a restart. For durable or distributed workflows, use a workflow engine; for cached build graphs, use a build system.
 
 ## Docs
 
-- [Getting started](docs/getting-started.md) — step-by-step setup guide
-- [Custom tasks](docs/custom-tasks.md) — writing and registering tasks
-- [AI agents](docs/ai-agents.md) — LLM prompts, structured output, tool-calling agents
-- [Configuration](docs/configuration.md) — YAML schema, layering, deep merge
-- [Guards](docs/guards.md) — before/after pipeline around a host operation
-- [API reference](docs/api-reference.md) — full type and function reference
+- [Getting started](docs/getting-started.md): a first project, step by step
+- [Configuration](docs/configuration.md): YAML schema, layering, strict validation
+- [Flows](docs/flows.md): step references, conditions, retries, hooks, rollback, plan mode
+- [Sources](docs/sources.md): flows from other repositories, the lockfile
+- [Custom tasks](docs/custom-tasks.md): task classes, composite tasks, [shell commands](docs/custom-tasks.md#built-in-shelltask)
+- [AI agents](docs/ai-agents.md): LLM steps and tool-calling agents
+- [Guards](docs/guards.md): checks before and after your tool's operations
+- [API reference](docs/api-reference.md): every export and type
+- [Release notes](docs/releases.md): what changed in each version
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).

@@ -16,7 +16,7 @@
   `previous`). `await loadSources(config, { configDir, filename })` fetches
   them and merges their entries in as `<namespace>:<name>`, or
   `<namespace>:<nested>:<name>` for a source's own sources. Pass the result to
-  `registry.useSources(result)`. See [Sources](configuration.md#sources).
+  `registry.useSources(result)`. See [Sources](sources.md).
   - Class paths, files and `${path.x}` resolve inside the source that wrote
     them. `${path.B:x}` reaches a nested source, and `${path.host:x}` the host
     config's folder. `.ts`, `.js` and `.mjs` targets load as task classes,

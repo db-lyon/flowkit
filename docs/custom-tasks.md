@@ -310,7 +310,7 @@ LLM call and retry delay, so cancellation prevents later retry attempts. It is
 runtime context only and is not supported in YAML/configuration.
 
 `ctx.projectDir` is the root of the source the task runs in. flowkit sets it
-only in a [source](configuration.md#sources) scope; outside one, `ShellTask`
+only in a [source](sources.md) scope; outside one, `ShellTask`
 ignores any `projectDir` the host context carries. Use `${path.x}` in
 options to name files in the source, and `this.call('x')` from a source task
 resolves `<source>:x` first. Options a task passes to `this.call()` or

@@ -169,4 +169,6 @@ The context logger is passed to each task instance. The runner logger is used fo
 
 - [Custom tasks](custom-tasks.md) — validation, error handling, and the ShellTask
 - [Configuration](configuration.md) — layered configs, environment overlays, deep merge
+- [Flows](flows.md) — running and planning a flow, step references, conditions, hooks, retry and rollback
+- [Sources](sources.md) — tasks and flows from other repositories or folders, pinned by a lockfile
 - [API reference](api-reference.md) — full type and function docs

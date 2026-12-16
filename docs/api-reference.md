@@ -121,7 +121,7 @@ under `<namespace>:<name>`. `LoadSourcesOptions`: `configDir` (required),
 `registeredTasks` and `logger`. `LoadedSources` holds `config`, `sources`,
 `aliases`, `sections`, `warnings` and `hostDir`. Pass it to
 `registry.useSources(loaded, profile?)`. See
-[Sources](configuration.md#sources).
+[Sources](sources.md).
 
 `refineFlowStep(schema)` applies the step target rule (exactly one of `task`
 or `flow`, or a `None` skip) to any step object schema, so a host manifest can
@@ -650,7 +650,7 @@ interface FlowRunOptions {
   skip?: string[];        // task names or step numbers to skip
   plan?: boolean;         // return plan without executing
   params?: Record<string, unknown>; // runtime options, highest precedence
-  optionsScope?: 'flat' | 'step';   // how `params` are addressed; see configuration.md
+  optionsScope?: 'flat' | 'step';   // how `params` are addressed; see flows.md
   rollback_on_failure?: boolean;
   expandNestedFlows?: boolean;      // plan mode: expand nested flows into child rows
   expandComposites?: boolean;       // plan mode: list composite children from static expand()
@@ -745,9 +745,9 @@ interface FlowRunnerHooks {
 |------|-------|-------|
 | `beforeRun` | Once before execution starts | Top-level flow only |
 | `afterRun` | Once after execution completes | Top-level flow only |
-| `beforeStep` | Before each step executes | All steps (including nested) |
-| `afterStep` | After each step completes | All steps (including nested) |
-| `onStepError` | When a step fails | All steps (including nested) |
+| `beforeStep` | Before each step executes | Main and nested steps, and composite children; not flow-level hook steps |
+| `afterStep` | After each step completes | Main and nested steps, and composite children; not flow-level hook steps |
+| `onStepError` | When a step fails | Main and nested steps; not flow-level hook steps |
 
 ---
 
