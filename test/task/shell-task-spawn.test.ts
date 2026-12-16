@@ -38,6 +38,24 @@ function processStub(pid: number) {
 describe('ShellTask spawn boundaries', () => {
   beforeEach(() => spawnMock.mockReset());
 
+  it('logs long lines once even when CRLF spans chunks', async () => {
+    const child = processStub(987);
+    spawnMock.mockReturnValueOnce(child);
+    const logger = { info: vi.fn(), warn: vi.fn(), debug: vi.fn(), error: vi.fn(), child: vi.fn() };
+    logger.child.mockReturnValue(logger);
+    const pending = new ShellTask({ logger }, { command: 'stub' }).run();
+    const chunk = 'x'.repeat(1024);
+    for (let i = 0; i < 1024; i++) child.stdout.emit('data', chunk);
+    child.stdout.emit('data', '\r');
+    child.stdout.emit('data', '\nend');
+    child.emit('close', 0, null);
+    const result = await pending;
+    const line = chunk.repeat(1024);
+    expect(result.data).toMatchObject({ output: line + '\r\nend' });
+    expect(logger.info.mock.calls.filter(([meta]) => meta.stream === 'stdout')
+      .map(([, text]) => text)).toEqual([line, 'end']);
+  });
+
   it('does not call spawn for a pre-aborted signal', async () => {
     const controller = new AbortController();
     controller.abort();

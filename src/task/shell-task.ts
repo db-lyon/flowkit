@@ -103,8 +103,8 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
 
       let stdoutBuf = '';
       let stderrBuf = '';
-      let stdoutTail = '';
-      let stderrTail = '';
+      const stdoutTail: string[] = [];
+      const stderrTail: string[] = [];
       let terminalCause: 'running' | 'cancelled' | 'timedOut' = 'running';
       let settled = false;
       let abortListenerRegistered = false;
@@ -118,33 +118,32 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
         | undefined;
       const onStdoutData = (chunk: string) => {
         stdoutBuf += chunk;
-        emitLines(chunk, 'stdout', (line) => {
+        emitLines(chunk, stdoutTail, (line) => {
           this.logger.info({ stream: 'stdout' }, line);
         });
       };
       const onStderrData = (chunk: string) => {
         stderrBuf += chunk;
-        emitLines(chunk, 'stderr', (line) => {
+        emitLines(chunk, stderrTail, (line) => {
           this.logger.warn({ stream: 'stderr' }, line);
         });
       };
 
       const emitLines = (
         chunk: string,
-        tailRef: 'stdout' | 'stderr',
+        tail: string[],
         emit: (line: string) => void,
       ) => {
-        // Maintain a small tail buffer so we never emit a partial line.
-        // Each newline we see flushes everything before it as one line;
-        // the remainder carries over to the next chunk.
-        const combined = (tailRef === 'stdout' ? stdoutTail : stderrTail) + chunk;
-        const parts = combined.split(/\r?\n/);
-        const remainder = parts.pop() ?? '';
-        if (tailRef === 'stdout') stdoutTail = remainder;
-        else stderrTail = remainder;
-        for (const line of parts) {
+        // Scan only new text. CRLF can straddle two chunks.
+        let start = 0;
+        for (let end = chunk.indexOf('\n'); end >= 0; end = chunk.indexOf('\n', start)) {
+          tail.push(chunk.slice(start, end));
+          const line = tail.join('').replace(/\r$/, '');
+          tail.length = 0;
           if (line.length > 0) emit(line);
+          start = end + 1;
         }
+        if (start < chunk.length) tail.push(chunk.slice(start));
       };
 
       child.stdout?.setEncoding('utf-8');
@@ -155,12 +154,12 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
 
       const flushTails = () => {
         if (stdoutTail.length > 0) {
-          this.logger.info({ stream: 'stdout' }, stdoutTail);
-          stdoutTail = '';
+          this.logger.info({ stream: 'stdout' }, stdoutTail.join(''));
+          stdoutTail.length = 0;
         }
         if (stderrTail.length > 0) {
-          this.logger.warn({ stream: 'stderr' }, stderrTail);
-          stderrTail = '';
+          this.logger.warn({ stream: 'stderr' }, stderrTail.join(''));
+          stderrTail.length = 0;
         }
       };
 
