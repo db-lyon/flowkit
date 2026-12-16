@@ -387,11 +387,14 @@ describe('runCompletion — structured output', () => {
     const provider: LLMProvider = {
       async complete() {
         calls++;
-        return calls === 1 ? ok('{"ok":"nope"}') : ok('{"ok":true}');
+        return calls === 1
+          ? { ...ok('{"ok":"nope"}'), usage: { inputTokens: 2, outputTokens: 3 } }
+          : { ...ok('{"ok":true}'), usage: { outputTokens: 4 } };
       },
     };
     const res = await runCompletion(provider, { prompt: 'x', schema }, { repairAttempts: 1 });
     expect(calls).toBe(2);
+    expect(res.usage).toEqual({ inputTokens: 2, outputTokens: 7 });
     expect(res.parsed).toEqual({ ok: true });
   });
 

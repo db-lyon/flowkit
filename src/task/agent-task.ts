@@ -220,8 +220,19 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
     const usage = { inputTokens: 0, outputTokens: 0 };
     let finishReason: string | undefined;
 
-    const charge = (resp: LLMCompletionResponse) =>
-      chargeLedger(ledger, (resp.usage?.inputTokens ?? 0) + (resp.usage?.outputTokens ?? 0));
+    let iterations = 0;
+    const checkBudget = () => {
+      const limit = exhaustedLimit(ledger);
+      if (limit !== undefined) throw new Error(`agent exceeded token budget (${limit})`);
+    };
+    const accounting = {
+      beforeAttempt: checkBudget,
+      onResponse(resp: LLMCompletionResponse) {
+        accumulateUsage(usage, resp);
+        chargeLedger(ledger, (resp.usage?.inputTokens ?? 0) + (resp.usage?.outputTokens ?? 0));
+        checkBudget();
+      },
+    };
 
     this.logger.debug(
       { model, tools: toolDefs.map((t) => t.name) },
@@ -230,15 +241,8 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
 
     try {
       for (let iteration = 1; iteration <= maxIterations; iteration++) {
-        const hitLimit = exhaustedLimit(ledger);
-        if (hitLimit !== undefined) {
-          return {
-            success: false,
-            error: new Error(`agent exceeded token budget (${hitLimit})`),
-            data: { iterations: iteration - 1, toolCalls: toolCallLog, usage, finishReason },
-          };
-        }
-
+        checkBudget();
+        iterations = iteration;
         const response = await runCompletion(
           provider,
           {
@@ -253,9 +257,8 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
           },
           runOpts,
           this.logger,
+          accounting,
         );
-        accumulateUsage(usage, response);
-        charge(response);
         finishReason = response.finishReason;
 
         const calls = response.toolCalls ?? [];
@@ -282,9 +285,8 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
                 response,
                 schema,
                 runOpts,
+                accounting,
               );
-              accumulateUsage(usage, structured);
-              charge(structured);
               data.text = structured.text;
               data.parsed = structured.parsed;
               if (usage.inputTokens || usage.outputTokens) data.usage = usage;
@@ -313,6 +315,7 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
             content: record.result,
           });
         }
+        checkBudget();
       }
 
       // Loop fell through — the model kept asking for tools.
@@ -326,13 +329,13 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
         return {
           success: false,
           error: err,
-          data: { text: err.rawText, validationErrors: err.validationErrors, toolCalls: toolCallLog },
+          data: { text: err.rawText, validationErrors: err.validationErrors, toolCalls: toolCallLog, usage, iterations },
         };
       }
       return {
         success: false,
         error: err instanceof Error ? err : new Error(String(err)),
-        data: { toolCalls: toolCallLog },
+        data: { toolCalls: toolCallLog, usage, iterations, finishReason },
       };
     }
   }
@@ -352,6 +355,9 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
     // Past this point `name` is the real identity, not the name the model saw.
     const name = entry?.name ?? calledName;
     const fail = (result: string): ToolCallRecord => ({ name, arguments: args, ok: false, result });
+
+    // A sibling may have exhausted the ledger while this call was queued.
+    if (ledgerExhausted(ledger)) return fail('Error: token budget exhausted');
 
     if (!entry) {
       return fail(`Error: unknown tool "${calledName}". It is not in the allowed tool list.`);
@@ -421,6 +427,7 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
     last: LLMCompletionResponse,
     schema: Record<string, unknown>,
     runOpts: ReturnType<typeof pickRunOptions>,
+    accounting: Parameters<typeof runCompletion>[4],
   ) {
     return runCompletion(
       provider,
@@ -442,6 +449,7 @@ export class AgentTask extends BaseTask<AgentTaskOptions> {
       },
       runOpts,
       this.logger,
+      accounting,
     );
   }
 }

@@ -1,11 +1,8 @@
 /**
  * A shared token ledger for agent runs.
  *
- * A budget that only counts an agent's own turns is no budget at all once that
- * agent fans out: a tree of sub-agents can spend N times over while each frame
- * sees only its own slice. The ledger fixes that. One budgeted agent creates a
- * ledger; every descendant shares it by reference and charges the same counter,
- * so the cap is a true ceiling over the whole subtree.
+ * Descendants charge reported usage to the same counter. Requests already
+ * in flight can finish after the budget is exhausted.
  *
  * Ledgers chain via `parent`, so an inner agent can hold a tighter sub-budget
  * while every charge still rolls up to its ancestors' ceilings. A charge is

@@ -115,6 +115,10 @@ export async function runCompletion(
   request: LLMCompletionRequest,
   options: LLMRunOptions = {},
   logger: Logger = noopLogger,
+  accounting?: {
+    beforeAttempt: () => void;
+    onResponse: (response: LLMCompletionResponse) => void;
+  },
 ): Promise<LLMRunResult> {
   const {
     timeout = 60_000,
@@ -129,6 +133,7 @@ export async function runCompletion(
   // stays a `prompt`). Only when a repair turn must be appended do we fall back
   // to a `messages` conversation, seeded from the original prompt/messages.
   let currentReq = request;
+  let usage: LLMCompletionResponse['usage'];
   let repairsLeft = request.schema ? repairAttempts : 0;
   let history: LLMMessage[] = request.messages
     ? [...request.messages]
@@ -143,13 +148,23 @@ export async function runCompletion(
       currentReq,
       { timeout, retries, retryDelay, retryOn },
       logger,
+      accounting?.beforeAttempt,
     );
+    accounting?.onResponse(raw);
+    // Keep the cost of invalid answers even when a later repair succeeds.
+    if (raw.usage) {
+      usage ??= {};
+      for (const key of ['inputTokens', 'outputTokens'] as const) {
+        const count = raw.usage[key];
+        if (count !== undefined) usage[key] = (usage[key] ?? 0) + count;
+      }
+    }
     const resp = capOutput(raw, maxOutputChars, logger);
 
     if (!request.schema) return resp;
 
     const coerced = coerceStructured(resp, request.schema);
-    if (!coerced.errors) return { ...resp, parsed: coerced.parsed };
+    if (!coerced.errors) return { ...resp, parsed: coerced.parsed, ...(usage && { usage }) };
 
     if (repairsLeft <= 0) {
       throw new StructuredOutputError(
@@ -181,10 +196,12 @@ async function callWithRetry(
   req: LLMCompletionRequest,
   cfg: { timeout: number; retries: number; retryDelay: number; retryOn?: (e: Error) => boolean },
   logger: Logger,
+  beforeAttempt?: () => void,
 ): Promise<LLMCompletionResponse> {
   let lastErr: Error = new Error('LLM call never executed');
   for (let attempt = 0; attempt <= cfg.retries; attempt++) {
     throwIfAborted(req.signal);
+    beforeAttempt?.();
     try {
       return await callOnce(provider, req, cfg.timeout);
     } catch (err) {

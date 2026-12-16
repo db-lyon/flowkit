@@ -46,6 +46,20 @@ function makeTask(opts: Record<string, unknown>, ctx: Partial<TaskContext>) {
 }
 
 describe('AgentTask', () => {
+  it.each([1, 2, 3, 4])('accounts for every structured response with budget %i', async tokenBudget => {
+    const { provider, count } = scripted(['invalid', 'invalid', '{}'].map(text => ({
+      text, usage: { inputTokens: 1 },
+    })));
+    const result = await makeTask(
+      { prompt: 'x', schema: { type: 'object' }, tokenBudget },
+      { llm: provider },
+    ).run();
+    expect(count()).toBe(Math.min(tokenBudget, 3));
+    expect(result.data?.usage).toEqual({ inputTokens: count(), outputTokens: 0 });
+    expect(result.success).toBe(tokenBudget > 3);
+    if (!result.success) expect(result.error?.message).toContain('token budget');
+  });
+
   it('excludes prompt and tool arguments from debug logs', async () => {
     const debug = vi.fn();
     const logger: Logger = { debug, info: vi.fn(), warn: vi.fn(), error: vi.fn(), child: () => logger };
