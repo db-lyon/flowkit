@@ -78,7 +78,9 @@ export function collectRollbackRecords(result: TaskResult): RollbackRecord[] {
 }
 
 function fromStep(step: FlowStepResult): RollbackRecord[] {
-  const out = step.result ? collectRollbackRecords(step.result) : [];
+  const out: RollbackRecord[] = [];
+  for (const attempt of step.previousAttempts ?? []) out.push(...fromStep(attempt));
+  if (step.result) out.push(...collectRollbackRecords(step.result));
   for (const nested of step.nestedSteps ?? []) out.push(...fromStep(nested));
   return out;
 }

@@ -847,6 +847,7 @@ describe('FlowRunner — per-step retry', () => {
     const result = await runner.run({ flowName: 'f' });
     expect(result.success).toBe(false);
     expect(calls).toBe(1); // retryOn doesn't match, no retry
+    expect(result.steps[0]?.attempts).toBe(1);
   });
 });
 
@@ -873,6 +874,48 @@ describe('FlowRunner failure boundaries', () => {
     expect(result.error?.message).toBe('observer');
     expect(result.steps).toHaveLength(1);
     expect(calls).toEqual(['after', 'error']);
+  });
+
+  it('unwinds all partial child attempts across composite and nested flow retries once', async () => {
+    let calls = 0;
+    const log: string[] = [];
+    class Partial extends PassTask {
+      async execute(): Promise<TaskResult> {
+        calls++;
+        return {
+          success: calls === 4,
+          error: calls === 4 ? undefined : new Error('transient'),
+          rollback: { taskName: 'undo', payload: { label: String(calls) } },
+        };
+      }
+    }
+    class Composite extends PassTask {
+      async execute(): Promise<TaskResult> {
+        const result = await this.step('partial', {}, { retries: 1 });
+        return { success: result.success, error: result.error };
+      }
+    }
+    const runner = new FlowRunner({
+      registry: createRegistry()
+        .registerClassPath('Partial', Partial as unknown as TaskConstructor)
+        .registerClassPath('Composite', Composite as unknown as TaskConstructor),
+      context: { __log: log },
+      tasks: {
+        undo: { class_path: 'test.Record', options: {} },
+        partial: { class_path: 'Partial', options: {} },
+        composite: { class_path: 'Composite', options: {} },
+        fail: { class_path: 'test.Fail', options: {} },
+      },
+      flows: {
+        outer: { steps: { '1': { flow: 'middle', retries: 1 }, '2': { task: 'fail' } } },
+        middle: { steps: { '1': { flow: 'inner' } } },
+        inner: { steps: { '1': { task: 'composite' } } },
+      },
+    });
+    const result = await runner.run({ flowName: 'outer', rollback_on_failure: true });
+    expect(result.steps[0]?.attempts).toBe(2);
+    expect(result.error?.message).toBe('intentional');
+    expect(log).toEqual(['4', '3', '2', '1']);
   });
 });
 

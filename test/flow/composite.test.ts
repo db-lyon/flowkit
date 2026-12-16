@@ -41,7 +41,10 @@ class FlakyTask extends BaseTask {
   }
   async execute(): Promise<TaskResult> {
     flaky++;
-    return flaky < 3 ? { success: false, error: new Error('transient') } : { success: true, data: { flaky } };
+    const rollback = { taskName: 'undo', payload: { id: flaky } };
+    return flaky < 3
+      ? { success: false, error: new Error('transient'), rollback }
+      : { success: true, data: { flaky }, rollback };
   }
 }
 
@@ -183,6 +186,7 @@ describe('composite child steps', () => {
     const r = await runner.runTask('retrying');
     expect(r.success).toBe(true);
     expect(r.children![0]).toMatchObject({ name: 'flaky', attempts: 3 });
+    expect(collectRollbackRecords(r).map(record => record.payload.id)).toEqual([1, 2, 3]);
 
     const bad = await runner.runTask('batch', { ids: [7] as unknown as string[] });
     expect(bad.children![0]!.result!.error!.message).toBe('Task "item": option "id" expected type string but got number');

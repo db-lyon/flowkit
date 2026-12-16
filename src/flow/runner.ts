@@ -213,6 +213,8 @@ export interface FlowStepResult {
   duration: number;
   /** Number of attempts including the first try (≥1 when executed). */
   attempts?: number;
+  /** Failed attempts before the final one, in execution order. */
+  previousAttempts?: FlowStepResult[];
   /**
    * Why the step was skipped: 'static' (skip list / task: None / flow: None),
    * 'when' (condition false) or 'check' (a `skip` check fired).
@@ -707,10 +709,12 @@ export class FlowRunner {
         // A child flow is never the top of a run, even under a bare runTask.
         this.runDepth++;
         try {
-          const nested = await this.runWith(
+          const { result: nested, attempts, previousAttempts } = await this.withRetry(planStep, () => this.runWith(
             { flowName: name, params: options, rollbackOwnedByAncestor: sink.rollbackOwned },
             {},
-          );
+          ));
+          record.attempts = attempts;
+          if (previousAttempts) record.previousAttempts = previousAttempts;
           record.result = {
             success: nested.success,
             data: { stepCount: nested.steps.length },
@@ -727,7 +731,7 @@ export class FlowRunner {
       }
     } else {
       const refs = this.scopedFor(sink.references, name);
-      const { result, attempts } = await this.withRetry(planStep, async () => {
+      const { result, attempts, previousAttempts } = await this.withRetry(planStep, async () => {
         let resolved: ResolvedTask;
         try {
           resolved = resolveTaskCall(name, this.tasks, options, refs);
@@ -745,6 +749,7 @@ export class FlowRunner {
       });
       record.result = result;
       record.attempts = attempts;
+      if (previousAttempts) record.previousAttempts = previousAttempts;
     }
     record.duration = Date.now() - start;
     await this.hooks.afterStep?.(planStep, record);
@@ -1895,7 +1900,7 @@ export class FlowRunner {
           let stepResult: FlowStepResult;
 
           if (planStep.type === 'task') {
-            const { result: taskResult, attempts } = await this.executeTaskStepWithRetry(
+            const { result: taskResult, attempts, previousAttempts } = await this.executeTaskStepWithRetry(
               planStep,
               this.runtimeOptionsFor(planStep, frame, options.params),
               completedSteps,
@@ -1914,6 +1919,7 @@ export class FlowRunner {
               skipped: false,
               duration: Date.now() - stepStart,
               attempts,
+              ...(previousAttempts ? { previousAttempts } : {}),
             };
             // A step that FAILED may still have written part of its change, and
             // a task that knows it did attaches the inverse for the part that
@@ -1924,10 +1930,10 @@ export class FlowRunner {
             // after it.
             // A composite's children ran before it finished, so their records
             // go first and unwind after the composite's own.
-            harvestRollbacks(taskResult, rollbackRecords);
+            harvestStep(stepResult, rollbackRecords);
           } else {
             const childParentOptions = this.mergeParentOptions(parentOptions, planStep.options);
-            const nestedResult = await this.runWith(
+            const { result: nestedResult, attempts, previousAttempts } = await this.withRetry(planStep, () => this.runWith(
               {
                 ...options,
                 flowName: planStep.name,
@@ -1936,7 +1942,7 @@ export class FlowRunner {
               },
               childParentOptions,
               { ...frame, pathPrefix: this.stepPath(frame, planStep.stepNumber) },
-            );
+            ));
             nestedChecks = nestedResult.checks;
             if (nestedChecks) firedChecks.push(...nestedChecks);
             stepResult = {
@@ -1952,14 +1958,14 @@ export class FlowRunner {
               skipped: false,
               duration: Date.now() - stepStart,
               nestedSteps: nestedResult.steps,
+              attempts,
+              ...(previousAttempts ? { previousAttempts } : {}),
             };
             // Bubble nested rollback records up so the parent can invoke them.
             // A failing child step's record bubbles for the same reason a
             // failing main step's does: the part that landed still needs
             // undoing, and the child is the only place that knows what it was.
-            for (const s of nestedResult.steps) {
-              if (s.type === 'task' && s.result) harvestRollbacks(s.result, rollbackRecords);
-            }
+            harvestStep(stepResult, rollbackRecords);
           }
 
           const stepChecks = [...stepFired, ...(nestedChecks ?? [])];
@@ -2145,7 +2151,7 @@ export class FlowRunner {
     try {
       if (hookStep.type === 'flow') {
         const childParentOptions = this.mergeParentOptions(parentOptions, hookStep.options);
-        const nested = await this.runWith(
+        const { result: nested } = await this.withRetry(hookStep, () => this.runWith(
           {
             ...options,
             flowName: hookStep.name,
@@ -2159,7 +2165,7 @@ export class FlowRunner {
           // Hook flows are addressed by task name only; the phase keeps their
           // steps off every main-step path.
           { ...frame, pathPrefix: `${frame.pathPrefix ? `${frame.pathPrefix}/` : ''}${hookStep.phase}` },
-        );
+        ));
         if (nested.warnings) hookWarnings.push(...nested.warnings);
         if (!nested.success) {
           hookErrors.push({
@@ -2206,44 +2212,43 @@ export class FlowRunner {
     parentOptions: ParentOptions,
     errorCtx?: { error: Error; step?: string },
     site?: InvocationSite,
-  ): Promise<{ result: TaskResult; attempts: number }> {
+  ): Promise<{ result: TaskResult; attempts: number; previousAttempts?: FlowStepResult[] }> {
     return this.withRetry(step, () =>
       this.executeTaskStep(step, flowParams, completedSteps, parentOptions, errorCtx, site),
     );
   }
 
   /** A step's retry policy (`retries`, `retryDelay`, `retryOn`) around one attempt function. */
-  private async withRetry(
-    step: Pick<PlanStep, 'stepNumber' | 'name' | 'retries' | 'retryDelay' | 'retryOn'>,
-    attemptOnce: () => Promise<TaskResult>,
-  ): Promise<{ result: TaskResult; attempts: number }> {
-    const maxAttempts = Math.max(1, 1 + (step.retries ?? 0));
+  private async withRetry<T extends TaskResult | FlowRunResult>(
+    step: PlanStep,
+    attemptOnce: () => Promise<T>,
+  ): Promise<{ result: T; attempts: number; previousAttempts?: FlowStepResult[] }> {
+    const maxAttempts = 1 + (step.retries ?? 0);
     const delayMs = step.retryDelay ?? 0;
-    const retryOn = step.retryOn;
-
-    let lastResult: TaskResult = { success: false, error: new Error('no attempts executed') };
-
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      lastResult = await attemptOnce();
-      if (lastResult.success) return { result: lastResult, attempts: attempt };
-      // Bad options fail the same way every time; retrying cannot help.
-      if (lastResult.error instanceof TaskOptionsError) return { result: lastResult, attempts: attempt };
-
-      const errMsg = lastResult.error?.message ?? '';
-      const retryMatches = retryOn == null || errMsg.includes(retryOn);
-
-      if (attempt < maxAttempts && retryMatches) {
-        if (delayMs > 0) await sleep(delayMs);
-        this.logger.info(
-          { step: step.stepNumber, task: step.name, attempt, nextAttempt: attempt + 1 },
-          `Retrying step ${step.name}`,
-        );
-        continue;
+    const previousAttempts: FlowStepResult[] = [];
+    for (let attempt = 1; ; attempt++) {
+      const start = Date.now();
+      const result = await attemptOnce();
+      const retryMatches = step.retryOn == null || (result.error?.message ?? '').includes(step.retryOn);
+      if (result.success || result.error instanceof TaskOptionsError || !(attempt < maxAttempts) || !retryMatches) {
+        return { result, attempts: attempt, ...(previousAttempts.length ? { previousAttempts } : {}) };
       }
-      break;
+      previousAttempts.push({
+        stepNumber: step.stepNumber,
+        name: step.name,
+        type: step.type,
+        skipped: false,
+        duration: Date.now() - start,
+        ...('steps' in result
+          ? { nestedSteps: result.steps, result: { success: false, error: result.error } }
+          : { result }),
+      });
+      if (delayMs > 0) await sleep(delayMs);
+      this.logger.info(
+        { step: step.stepNumber, task: step.name, attempt, nextAttempt: attempt + 1 },
+        `Retrying step ${step.name}`,
+      );
     }
-
-    return { result: lastResult, attempts: maxAttempts };
   }
 
   private async executeTaskStep(
@@ -2439,6 +2444,7 @@ function harvestRollbacks(result: TaskResult, into: HarvestedRollback[]): void {
 }
 
 function harvestStep(step: FlowStepResult, into: HarvestedRollback[]): void {
+  for (const prior of step.previousAttempts ?? []) harvestStep(prior, into);
   if (step.result) harvestRollbacks(step.result, into);
   for (const nested of step.nestedSteps ?? []) harvestStep(nested, into);
 }
