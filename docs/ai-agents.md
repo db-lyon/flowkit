@@ -206,19 +206,18 @@ coordinating agent.
   not clipped mid-payload like opaque tool output.
 - **Bounded loops** — `maxIterations` (default 8) caps model turns; exceeding it
   fails the step.
-- **Bounded spend** — `tokenBudget` is a true aggregate ceiling: a budgeted
-  agent and its entire sub-agent tree charge one shared ledger, so fan-out
-  cannot multiply spend past the cap. Reaching it fails the step. Any agent
-  whose toolset includes an `agent:` tool **must** set a `tokenBudget` (or run
-  under an ancestor that did) — the engine rejects an unbounded fan-out.
+- **Token budget.** An agent and its sub-agents share a `tokenBudget`.
+  Flowkit counts the usage the provider reports, including schema repairs.
+  Reaching the limit fails the step and blocks further model requests.
+  Requests already in progress can exceed the limit, and unreported tokens
+  do not count. An agent with an `agent:` tool must set or inherit a budget.
 - **Bounded recursion** — `maxAgentDepth` (default 6) caps how deep
   agents-calling-agents may nest.
 
 ## Declarative agents
 
-Inline `agent` tasks are fine for one-offs, but agents you reuse across flows
-(and that call each other) belong in the `agents:` root key of your config. It is
-additive — CumulusCI never had it, so `tasks:` and `flows:` stay byte-identical.
+Define reusable agents under `agents:` at the root of your config. For a
+single use, configure an `agent` task inline.
 
 ```yaml
 agents:
@@ -251,7 +250,7 @@ registers the `agent` class, and enables `flow:`/`agent:` tools:
 const runner = new FlowRunner({
   tasks: config.tasks,
   flows: config.flows,
-  agents: config.agents,            // <- the AI-native layer
+  agents: config.agents,
   registry,
   context: { logger, llm: provider },
 });
@@ -305,7 +304,10 @@ inside an agent:
 
 ```yaml
 agents:
-  developer: { system: "...", tools: [ { agent: researcher }, { task: shell } ] }
+  developer:
+    system: Implement the requested change.
+    tools: [ { agent: researcher }, { task: shell } ]
+    budget: { tokenBudget: 200000 }
   researcher: { system: "..." }              # fanned out as parallel sub-agents
   deployer:   { system: "...", tools: [ { task: deploy_scratch } ] }  # edit/redeploy loop
   tester:     { system: "...", tools: [ { task: run_tests }, { task: shell } ] }  # fix/retest loop
@@ -401,9 +403,8 @@ configuration field.
   text that carries an injection. The real control is the toolbox: an `agent`
   whose tools include `shell` can run whatever the model is talked into. Prefer
   narrow, read-only tools and scope every tool tightly.
-- **Secret hygiene.** The tasks log prompts only at `debug`, and previews are
-  whitespace-collapsed and length-capped. Use `redact()` before logging
-  provider config so API keys and tokens never reach your logs.
-- **Resource bounds.** `timeout`, `maxOutputChars`, `maxToolResultChars`, and
-  `maxIterations` together bound how long a step runs, how much it can emit, and
-  how far an agent can wander.
+- **Secret hygiene.** Agent debug logs omit prompts and tool arguments.
+  Use `redact()` before logging provider configuration. Treat task results
+  and provider errors as sensitive.
+- **Resource bounds.** `timeout` applies per provider call. Set separate
+  limits for tool execution, model output, and sub-agent results.
