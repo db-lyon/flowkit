@@ -173,6 +173,7 @@ export type { ReferenceableStep, ReferenceContext } from './references.js';
 // DAG
 export {
   topologicalSort,
+  DuplicateNodeError,
   CircularDependencyError,
   MissingDependencyError,
 } from './dag/resolver.js';

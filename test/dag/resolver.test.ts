@@ -1,12 +1,25 @@
 import { describe, it, expect } from 'vitest';
 import {
   topologicalSort,
+  DuplicateNodeError,
   CircularDependencyError,
   MissingDependencyError,
 } from '../../src/dag/resolver.js';
 import type { DagNode } from '../../src/dag/resolver.js';
 
 describe('topologicalSort', () => {
+  it('rejects duplicate IDs instead of discarding a node', () => {
+    const nodes = [1, 2].map(data => ({ id: 'same', dependencies: [], data }));
+    expect(() => topologicalSort(nodes)).toThrow(DuplicateNodeError);
+  });
+
+  it('sorts a deep dependency chain without recursion', () => {
+    const nodes = Array.from({ length: 20_000 }, (_, i) => ({
+      id: String(i), dependencies: i ? [String(i - 1)] : [], data: i,
+    }));
+    expect(topologicalSort([...nodes].reverse())).toEqual(nodes);
+  });
+
   it('returns empty for empty input', () => {
     expect(topologicalSort([])).toEqual([]);
   });
