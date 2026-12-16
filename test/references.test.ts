@@ -1,6 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import { resolveReferences, type ReferenceableStep } from '../src/references.js';
 
+it('only resolves own namespaces and properties', () => {
+  const context = { steps: [], namespaces: { project: {} } };
+  expect(resolveReferences('${constructor.x}', context)).toBe('${constructor.x}');
+  expect(resolveReferences('${project.toString}', context)).toBeUndefined();
+});
+
 function step(
   stepNumber: number,
   name: string,

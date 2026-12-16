@@ -162,7 +162,7 @@ function resolveRef(namespace: string, ref: string, ctx: ReferenceContext): unkn
   }
 
   // Host-supplied namespace (project / org / env / ...). Missing path → undefined.
-  if (ctx.namespaces && namespace in ctx.namespaces) {
+  if (ctx.namespaces && Object.hasOwn(ctx.namespaces, namespace)) {
     return getPath(ctx.namespaces[namespace], ref.split('.'));
   }
 
@@ -183,7 +183,7 @@ function findStep(id: string, steps: ReferenceableStep[]): ReferenceableStep | u
 function getPath(obj: unknown, segments: string[]): unknown {
   let cur: unknown = obj;
   for (const seg of segments) {
-    if (cur == null || typeof cur !== 'object') return undefined;
+    if (cur == null || typeof cur !== 'object' || !Object.hasOwn(cur, seg)) return undefined;
     cur = (cur as Record<string, unknown>)[seg];
   }
   return cur;
