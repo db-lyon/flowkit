@@ -10,7 +10,6 @@ import type {
 } from '../config/schema.js';
 import type {
   TaskResult,
-  RollbackRecord,
   TaskContext,
   TaskContextInput,
   ResolvedTaskContext,
@@ -1087,7 +1086,7 @@ export class FlowRunner {
         try {
           finalOptions = assertTaskOptions(taskName, specs, options);
         } catch (err) {
-          return withWarnings({ success: false, error: err as Error }, deprecation);
+          return withWarnings({ success: false, error: err instanceof Error ? err : new Error(String(err)) }, deprecation);
         }
       }
       const task = await this.registry.create(classPath, taskCtx, finalOptions);
@@ -1628,7 +1627,7 @@ export class FlowRunner {
       try {
         this.checkScopedParams(options.flowName, options.params);
       } catch (err) {
-        return { success: false, steps: [], duration: Date.now() - startTime, error: err as Error };
+        return { success: false, steps: [], duration: Date.now() - startTime, error: err instanceof Error ? err : new Error(String(err)) };
       }
     }
     if (!inheritedFrame && this.strictStepReferences) {

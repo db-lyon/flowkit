@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { FlowRunner, type PlanStep } from '../../src/flow/runner.js';
-import { BaseTask, type TaskResult, type TaskContext } from '../../src/task/base-task.js';
+import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 import { TaskRegistry, type TaskConstructor } from '../../src/task/registry.js';
 import type { TaskDefinition, FlowDefinition } from '../../src/config/schema.js';
 
