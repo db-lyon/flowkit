@@ -850,6 +850,15 @@ describe('FlowRunner — per-step retry', () => {
   });
 });
 
+describe('FlowRunner failure boundaries', () => {
+  it('rejects ambiguous step numbers even when the schema is bypassed', () => {
+    const runner = makeRunner({}, {});
+    expect(() => runner.resolveExecutionPlan({
+      steps: { '1': { task: 'first' }, '01': { task: 'second' } },
+    }, new Set())).toThrow(/step number/);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // Phase 2 — rollback
 // ---------------------------------------------------------------------------

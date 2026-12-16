@@ -196,3 +196,9 @@ describe('shared step schemas', () => {
     expect(() => FlowStepSchema.parse({})).toThrow();
   });
 });
+
+describe('step identifiers', () => {
+  it.each(['01', '-1', '1.5', '1e2', 'build', '', '9007199254740992'])('rejects %j', (key) => {
+    expect(FlowStepsSchema.safeParse({ 1: { task: 'a' }, [key]: { task: 'b' } }).success).toBe(false);
+  });
+});

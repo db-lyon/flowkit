@@ -1,3 +1,4 @@
+import { isStepKey } from '../config/schema.js';
 import type { Logger } from '../logger.js';
 import { noopLogger } from '../logger.js';
 import type {
@@ -1243,7 +1244,10 @@ export class FlowRunner {
 
   resolveExecutionPlan(flow: FlowDefinition, skipSet: Set<string>): PlanStep[] {
     const sortedKeys = Object.keys(flow.steps)
-      .map(Number)
+      .map((key) => {
+        if (!isStepKey(key)) throw new Error(`Invalid flow step number "${key}"`);
+        return Number(key);
+      })
       .sort((a, b) => a - b);
 
     return sortedKeys.map((key) => this.planStepFromDef(flow.steps[String(key)]!, key, skipSet));

@@ -159,7 +159,15 @@ export function refineFlowStep<T extends z.ZodType<{ task?: string; flow?: strin
 export const FlowStepSchema = refineFlowStep(FlowStepObjectSchema);
 
 /** A flow's `steps:` map, keyed by step number. */
-export const FlowStepsSchema = z.record(z.coerce.string(), FlowStepSchema);
+export function isStepKey(key: string): boolean {
+  const n = Number(key);
+  return Number.isSafeInteger(n) && n >= 0 && String(n) === key;
+}
+
+export const FlowStepsSchema = z.record(
+  z.string().refine(isStepKey, 'Expected a nonnegative safe integer without leading zeros'),
+  FlowStepSchema,
+);
 
 export const FlowDefinitionSchema = z.object({
   /**
