@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.24.0
+
+### Retry predicate per child step
+
+`ChildStepSpec`, the third argument of `this.step()` and `ctx.step`, takes `retryWhen(result, attempt)`, the same `RetryWhen` that `runTask` takes per call. It decides from the failed result, such as an error code, whether to retry the child. It replaces the child's `retryOn` match and the runner-wide `retryWhen`. Children without it retry as in 0.23.1. See [Composite tasks](custom-tasks.md#composite-tasks).
+
 ## 0.23.1
 
 ### Fix

@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { FlowRunner, type FlowRunnerConfig, type PlanStep } from '../../src/flow/runner.js';
+import { FlowRunner, type FlowRunnerConfig, type FlowRunResult, type PlanStep } from '../../src/flow/runner.js';
+import type { ChildStepSpec, ChildStepTarget } from '../../src/task/composite.js';
 import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 import { TaskRegistry, type TaskConstructor } from '../../src/task/registry.js';
 import { FlowStepSchema, type FlowDefinition } from '../../src/config/schema.js';
@@ -235,46 +236,66 @@ describe('retry hook: per-step delay function', () => {
   });
 });
 
+/**
+ * A runner whose flow `f` runs one composite step, `parent`. The composite runs
+ * `target` once as a child step with `spec`. Flow `g` is a single `scripted` step.
+ */
+function compositeRunner(
+  script: Script,
+  target: ChildStepTarget,
+  spec: ChildStepSpec,
+  extra: Partial<FlowRunnerConfig> = {},
+): FlowRunner {
+  class ScriptedTask extends BaseTask {
+    get taskName() {
+      return 'scripted';
+    }
+    async execute(): Promise<TaskResult> {
+      script.calls++;
+      return script.results[Math.min(script.calls, script.results.length) - 1]!;
+    }
+  }
+  class ParentTask extends BaseTask {
+    get taskName() {
+      return 'parent';
+    }
+    async execute(): Promise<TaskResult> {
+      const child = await this.step(target, {}, spec);
+      return { success: child.success, error: child.error };
+    }
+  }
+  return new FlowRunner({
+    tasks: {
+      scripted: { class_path: 'test.Scripted', options: {} },
+      parent: { class_path: 'test.Parent', options: {} },
+    },
+    flows: {
+      f: { steps: { '1': { task: 'parent' } } },
+      g: { steps: { '1': { task: 'scripted' } } },
+    },
+    registry: new TaskRegistry()
+      .registerClassPath('test.Scripted', ScriptedTask as unknown as TaskConstructor)
+      .registerClassPath('test.Parent', ParentTask as unknown as TaskConstructor),
+    context: {},
+    ...extra,
+  });
+}
+
 describe('retry hook: child step delay function', () => {
   it('waits the delays a composite child’s function computes', async () => {
     const script: Script = { calls: 0, results: [fail(), fail(), ok] };
     const seen: number[] = [];
     const delays: Array<[string, number, number]> = [];
-    class ScriptedTask extends BaseTask {
-      get taskName() {
-        return 'scripted';
-      }
-      async execute(): Promise<TaskResult> {
-        script.calls++;
-        return script.results[Math.min(script.calls, script.results.length) - 1]!;
-      }
-    }
-    class ParentTask extends BaseTask {
-      get taskName() {
-        return 'parent';
-      }
-      async execute(): Promise<TaskResult> {
-        // Typed as ChildStepSpec with no cast: a function delay is accepted.
-        const child = await this.step('scripted', {}, {
-          retries: 3,
-          retryDelay: (attempt) => (seen.push(attempt), 5 + 10 * (attempt - 1)),
-        });
-        return { success: child.success, error: child.error };
-      }
-    }
-    const runner = new FlowRunner({
-      tasks: {
-        scripted: { class_path: 'test.Scripted', options: {} },
-        parent: { class_path: 'test.Parent', options: {} },
+    // Typed as ChildStepSpec with no cast: a function delay is accepted.
+    const runner = compositeRunner(
+      script,
+      'scripted',
+      { retries: 3, retryDelay: (attempt) => (seen.push(attempt), 5 + 10 * (attempt - 1)) },
+      {
+        retry: { retryDelay: () => 60_000 },
+        hooks: { beforeRetry: (step, attempt, delayMs) => void delays.push([step.name, attempt, delayMs]) },
       },
-      flows: { f: { steps: { '1': { task: 'parent' } } } },
-      registry: new TaskRegistry()
-        .registerClassPath('test.Scripted', ScriptedTask as unknown as TaskConstructor)
-        .registerClassPath('test.Parent', ParentTask as unknown as TaskConstructor),
-      context: {},
-      retry: { retryDelay: () => 60_000 },
-      hooks: { beforeRetry: (step, attempt, delayMs) => void delays.push([step.name, attempt, delayMs]) },
-    });
+    );
     const started = Date.now();
     const result = await runner.run({ flowName: 'f' });
     expect(result.success).toBe(true);
@@ -288,6 +309,53 @@ describe('retry hook: child step delay function', () => {
     // 5 + 15 ms; a little slack for timer granularity.
     expect(elapsed).toBeGreaterThanOrEqual(15);
     expect(elapsed).toBeLessThan(60_000);
+  });
+});
+
+describe('retry hook: child step retryWhen', () => {
+  const busyOnly = (result: TaskResult | FlowRunResult): boolean =>
+    (result.error as CodedError | undefined)?.code === 'E_BUSY';
+
+  it('retries a task child only on the errors its predicate accepts', async () => {
+    const seen: number[] = [];
+    const script: Script = { calls: 0, results: [fail('busy', 'E_BUSY'), fail('denied', 'E_DENIED'), ok] };
+    const runner = compositeRunner(script, 'scripted', {
+      retries: 20,
+      retryOn: 'denied',
+      retryWhen: (result, attempt) => (seen.push(attempt), busyOnly(result)),
+    });
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(false);
+    expect(script.calls).toBe(2);
+    expect(seen).toEqual([1, 2]);
+    expect(result.steps[0]!.result!.error!.message).toBe('denied');
+  });
+
+  it('wins over the runner-wide retryWhen', async () => {
+    const script: Script = { calls: 0, results: [fail('denied', 'E_DENIED'), ok] };
+    const runner = compositeRunner(
+      script,
+      'scripted',
+      { retries: 20, retryWhen: busyOnly },
+      { retry: { retryWhen: () => true } },
+    );
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(false);
+    expect(script.calls).toBe(1);
+  });
+
+  it('decides retries of a flow child from the flow’s result', async () => {
+    const results: Array<TaskResult | FlowRunResult> = [];
+    const script: Script = { calls: 0, results: [fail('busy'), fail('denied'), ok] };
+    const runner = compositeRunner(script, { flow: 'g' }, {
+      retries: 20,
+      retryWhen: (result) => (results.push(result), !(result.error?.message ?? '').includes('denied')),
+    });
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(false);
+    expect(script.calls).toBe(2);
+    expect(results).toHaveLength(2);
+    expect(results.every((r) => 'steps' in r)).toBe(true);
   });
 });
 

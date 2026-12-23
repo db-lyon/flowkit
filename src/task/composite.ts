@@ -1,6 +1,6 @@
 import type { FlowDefinition, TaskDefinition } from '../config/schema.js';
 import type { RollbackRecord, TaskResult } from './base-task.js';
-import type { FlowStepResult, RetryDelay } from '../flow/runner.js';
+import type { FlowStepResult, RetryDelay, RetryWhen } from '../flow/runner.js';
 
 /**
  * Composite tasks: a task whose children depend on its input (fan out over a
@@ -19,8 +19,14 @@ export interface ChildStepSpec {
   retries?: number;
   /** Delay between retries: milliseconds, or a function of the attempt; see `RetryDelay`. */
   retryDelay?: RetryDelay;
-  /** Only retry when the error message contains this substring. */
+  /** Only retry when the error message contains this substring. Ignored when `retryWhen` is set. */
   retryOn?: string;
+  /**
+   * Decides from the failed result whether to retry, as `runTask`'s
+   * `retryWhen` does. Replaces `retryOn` and the runner-wide `retryWhen` for
+   * this child. See `RetryWhen`.
+   */
+  retryWhen?: RetryWhen;
 }
 
 /**

@@ -334,7 +334,7 @@ async function retryPrimitives(runner: InstanceType<typeof RootFlowRunner>): Pro
   const flow: RootFlowDefinition = { steps: { '1': step } };
   const planDelay: RootRetryDelay | undefined = runner.describeFlow('f').steps[0]?.retryDelay;
   // A composite's child step takes it too, with no cast.
-  const childSpec: RootChildStepSpec = { retries: 3, retryDelay: delay };
+  const childSpec: RootChildStepSpec = { retries: 3, retryDelay: delay, retryWhen };
   const taskChildSpec: TaskChildStepSpec = childSpec;
   const childDelay: RootRetryDelay | undefined = taskChildSpec.retryDelay;
   const stepDelay: RootFlowStep['retryDelay'] = childDelay;

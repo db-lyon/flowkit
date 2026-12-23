@@ -823,6 +823,10 @@ export class FlowRunner {
       path,
       depth: path.split('/').length - 1,
     };
+    // The child's own predicate wins over the runner-wide one.
+    const policy: RetryPolicy | undefined = spec?.retryWhen
+      ? { ...this.stepPolicy(planStep), retryWhen: spec.retryWhen }
+      : undefined;
     // Claim the slot before running, so a composite that runs children
     // concurrently still numbers them in the order it asked.
     const record: FlowStepResult = { stepNumber, type: planStep.type, name, skipped: false, duration: 0, path };
@@ -840,7 +844,7 @@ export class FlowRunner {
           const { result: nested, attempts, previousAttempts, retryStop } = await this.withRetry(planStep, () => this.runWith(
             { flowName: name, params: options, rollbackOwnedByAncestor: sink.rollbackOwned },
             {},
-          ));
+          ), policy);
           record.attempts = attempts;
           if (previousAttempts) record.previousAttempts = previousAttempts;
           if (retryStop) record.retryStop = retryStop;
@@ -875,7 +879,7 @@ export class FlowRunner {
           name,
           { path, rollbackOwned: sink.rollbackOwned },
         );
-      });
+      }, policy);
       record.result = result;
       record.attempts = attempts;
       if (previousAttempts) record.previousAttempts = previousAttempts;

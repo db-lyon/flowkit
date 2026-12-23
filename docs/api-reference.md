@@ -206,7 +206,12 @@ abstract class BaseTask<TOpts = Record<string, unknown>> {
 }
 
 type ChildStepTarget = string | { task: string } | { flow: string };
-interface ChildStepSpec { retries?: number; retryDelay?: RetryDelay; retryOn?: string }  // ms, or (attempt) => ms
+interface ChildStepSpec {
+  retries?: number;
+  retryDelay?: RetryDelay;   // ms, or (attempt) => ms
+  retryOn?: string;          // ignored when retryWhen is set
+  retryWhen?: RetryWhen;     // replaces retryOn and the runner-wide retryWhen for this child
+}
 type ChildPlanEntry =
   | { task: string; options?: Record<string, unknown> }
   | { flow: string; options?: Record<string, unknown> };
@@ -826,8 +831,10 @@ interface RetrySettings extends RetryDefaults {   // runTask's third argument
   `runTask` call.
 - **`retryWhen`.** Decides from the result, such as an error code, instead of
   matching `retryOn` against the message. A runner-wide `retryWhen` also
-  replaces a `runTask` call's `retryOn`. A `TaskOptionsError` is never
-  retried, and the attempt limit still applies.
+  replaces a `runTask` call's `retryOn`. A `runTask` call or a composite's
+  child step (`ChildStepSpec.retryWhen`) can set its own, which wins over the
+  runner-wide one. A `TaskOptionsError` is never retried, and the attempt
+  limit still applies.
 - **`beforeRetry`.** Returning `{ stop }` ends retrying. The result is the
   failed attempt's, with `retryStop: { reason: 'stopped', stop, ... }`. In a
   flow the step fails as any failed step does, so `ignore_failure` still
