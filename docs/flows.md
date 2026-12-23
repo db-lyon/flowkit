@@ -303,9 +303,26 @@ steps:
 
 Omit `retryOn` to retry on any error. The number of attempts taken appears on `FlowStepResult.attempts`.
 
+In a flow declared in code, `retryDelay` can also be a function of the attempt
+that just failed (from 1), which gives the step a growing schedule. Pass the
+flows as `FlowRunnerConfig.flows`:
+
+```ts
+import type { FlowDefinition } from '@db-lyon/flowkit';
+
+const flows: Record<string, FlowDefinition> = {
+  install: {
+    steps: {
+      1: { task: 'install', retries: 5, retryDelay: (attempt) => 5000 + 30000 * (attempt - 1) },
+    },
+  },
+};
+```
+
 Aborting `context.signal` before or during a retry delay ends retrying at once,
-and the step fails with `retryStop`. Code can also set a delay function, a
-`retryWhen` predicate that replaces `retryOn`, and a `beforeRetry` hook that can
+and the step fails with `retryStop`. Code can also set a runner-wide delay function
+for steps without their own `retryDelay`, a `retryWhen` predicate that replaces
+`retryOn`, and a `beforeRetry` hook that can
 end retrying so the caller can resume later. `runTask` takes the same settings per
 call. See [Retry hooks](api-reference.md#retry-hooks).
 

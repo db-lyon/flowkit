@@ -114,8 +114,19 @@ export const FlowStepObjectSchema = z.object({
   options: TaskOptionsSchema.optional(),
   /** Retry the step up to N additional times on failure. */
   retries: z.number().int().nonnegative().optional(),
-  /** Delay between retries, in milliseconds. */
-  retryDelay: z.number().int().nonnegative().optional(),
+  /**
+   * Delay between retries, in milliseconds. A flow declared in code may give a
+   * function of the attempt that just failed (1-based) instead, for a schedule
+   * that grows; YAML can only give a number.
+   */
+  retryDelay: z
+    .union([
+      z.number().int().nonnegative(),
+      z.custom<(attempt: number) => number>((value) => typeof value === 'function', {
+        message: 'retryDelay must be a nonnegative integer or a function of the attempt',
+      }),
+    ])
+    .optional(),
   /** Only retry when the error message contains this substring. */
   retryOn: z.string().optional(),
   /**

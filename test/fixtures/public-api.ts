@@ -20,6 +20,7 @@ import type {
   RetrySettings as RootRetrySettings,
 } from '@db-lyon/flowkit';
 import type { BeforeRetry as FlowBeforeRetry } from '@db-lyon/flowkit/flow';
+import type { FlowStep as RootFlowStep, FlowDefinition as RootFlowDefinition } from '@db-lyon/flowkit';
 import type { ShellTaskOptions as TaskShellTaskOptions } from '@db-lyon/flowkit/task';
 import type {
   AgentPromptOptions as RootAgentPromptOptions,
@@ -326,7 +327,11 @@ async function retryPrimitives(runner: InstanceType<typeof RootFlowRunner>): Pro
   const result = await runner.runTask('item', {}, settings);
   const stop: RootRetryStop | undefined = result.retryStop;
   const attempts: number | undefined = result.attempts;
-  void [stop, attempts];
+  // A code-declared flow step takes the same delay function.
+  const step: RootFlowStep = { task: 'item', retries: 3, retryDelay: delay };
+  const flow: RootFlowDefinition = { steps: { '1': step } };
+  const planDelay: RootRetryDelay | undefined = runner.describeFlow('f').steps[0]?.retryDelay;
+  void [stop, attempts, flow, planDelay];
 }
 void retryPrimitives;
 

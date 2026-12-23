@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.23.0
+
+### Upgrade checklist
+
+- `FlowStep.retryDelay` and `PlanStep.retryDelay` are now typed `number | ((attempt: number) => number)`. Code that reads either as a number must handle the function, for example with a `typeof` check. Configs and code that only set a number need no change. A `runTask` call that passes a delay function now also puts it on the `PlanStep` its hooks receive.
+
+### Delay function per flow step
+
+A flow step declared in code can set `retryDelay` to `(attempt) => ms`, the same function `runTask` and `FlowRunnerConfig.retry.retryDelay` take. A step's own `retryDelay`, number or function, wins over the runner's. `FlowStepSchema` accepts a function as well as a nonnegative integer. YAML steps still take only a number. See [Per-step retry](flows.md#per-step-retry).
+
 ## 0.22.0
 
 ### Upgrade checklist

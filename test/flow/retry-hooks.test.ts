@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { FlowRunner, type FlowRunnerConfig, type PlanStep } from '../../src/flow/runner.js';
 import { BaseTask, type TaskResult } from '../../src/task/base-task.js';
 import { TaskRegistry, type TaskConstructor } from '../../src/task/registry.js';
-import type { FlowDefinition } from '../../src/config/schema.js';
+import { FlowStepSchema, type FlowDefinition } from '../../src/config/schema.js';
 
 /** An error carrying a structured code, as a host task would report it. */
 class CodedError extends Error {
@@ -143,6 +143,95 @@ describe('retry hook: delay function', () => {
     expect(result.success).toBe(false);
     expect(result.error).toBeInstanceOf(RangeError);
     expect(script.calls).toBe(1);
+  });
+});
+
+describe('retry hook: per-step delay function', () => {
+  /** Two steps that each fail twice, then succeed. */
+  function twoSteps(): Script {
+    return { calls: 0, results: [fail(), fail(), ok, fail(), fail(), ok] };
+  }
+
+  it('gives one flow step its own growing schedule', async () => {
+    const delays: Array<[string, number, number]> = [];
+    const script: Script = { calls: 0, results: [fail(), fail(), ok] };
+    const runner = runnerFor(
+      script,
+      {
+        f: {
+          steps: { '1': { task: 'scripted', retries: 3, retryDelay: (attempt) => 5 + 10 * (attempt - 1) } },
+        },
+      },
+      { hooks: { beforeRetry: (step, attempt, delayMs) => void delays.push([step.name, attempt, delayMs]) } },
+    );
+    const started = Date.now();
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(true);
+    expect(result.steps[0]!.attempts).toBe(3);
+    expect(delays).toEqual([
+      ['scripted', 1, 5],
+      ['scripted', 2, 15],
+    ]);
+    expect(Date.now() - started).toBeGreaterThanOrEqual(15);
+  });
+
+  it('uses the runner default for a step without its own delay, and the step function for one with it', async () => {
+    const delays: Array<[number, number]> = [];
+    const runner = runnerFor(
+      twoSteps(),
+      {
+        f: {
+          steps: {
+            '1': { task: 'scripted', retries: 2 },
+            '2': { task: 'scripted', retries: 2, retryDelay: (attempt) => 2 * attempt },
+          },
+        },
+      },
+      {
+        retry: { retryDelay: (attempt) => 3 * attempt },
+        hooks: { beforeRetry: (step, attempt, delayMs) => void delays.push([step.stepNumber, delayMs]) },
+      },
+    );
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(true);
+    expect(delays).toEqual([
+      [1, 3],
+      [1, 6],
+      [2, 2],
+      [2, 4],
+    ]);
+  });
+
+  it('keeps a fixed number working, and it also wins over the runner default', async () => {
+    const delays: number[] = [];
+    const runner = runnerFor(
+      { calls: 0, results: [fail(), fail(), ok] },
+      { f: { steps: { '1': { task: 'scripted', retries: 2, retryDelay: 1 } } } },
+      {
+        retry: { retryDelay: () => 60_000 },
+        hooks: { beforeRetry: (_step, _attempt, delayMs) => void delays.push(delayMs) },
+      },
+    );
+    expect((await runner.run({ flowName: 'f' })).success).toBe(true);
+    expect(delays).toEqual([1, 1]);
+  });
+
+  it('shows the step function on the plan, and fails the step on a negative delay', async () => {
+    const schedule = (attempt: number) => attempt - 2;
+    const script: Script = { calls: 0, results: [fail()] };
+    const runner = runnerFor(script, { f: { steps: { '1': { task: 'scripted', retries: 3, retryDelay: schedule } } } });
+    expect(runner.describeFlow('f').steps[0]!.retryDelay).toBe(schedule);
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(false);
+    expect(result.steps[0]!.result?.error).toBeInstanceOf(RangeError);
+    expect(script.calls).toBe(1);
+  });
+
+  it('lets the step schema accept a number or a function, and nothing else', () => {
+    expect(FlowStepSchema.safeParse({ task: 't', retryDelay: 500 }).success).toBe(true);
+    expect(FlowStepSchema.safeParse({ task: 't', retryDelay: (n: number) => n }).success).toBe(true);
+    expect(FlowStepSchema.safeParse({ task: 't', retryDelay: '500' }).success).toBe(false);
+    expect(FlowStepSchema.safeParse({ task: 't', retryDelay: -1 }).success).toBe(false);
   });
 });
 

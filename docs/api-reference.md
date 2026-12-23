@@ -717,7 +717,7 @@ interface PlanStep {
   skipped: boolean;
   options?: Record<string, unknown>;
   retries?: number;
-  retryDelay?: number;
+  retryDelay?: RetryDelay;         // ms, or a function from a code-declared step or a runTask call
   retryOn?: string;
   when?: string | boolean;
   ignore_failure?: boolean;
@@ -780,9 +780,10 @@ any hook fires.
 
 ### Retry hooks
 
-A step's `retries`, `retryDelay` and `retryOn` come from YAML. Code can add a
-delay function, a `retryWhen` predicate, a `beforeRetry` hook and an abort
-signal, and can retry a `runTask` call:
+A step's `retries`, `retryDelay` and `retryOn` usually come from YAML, and a
+flow declared in code can also set `retryDelay` to a function. Code can add a
+runner-wide delay function, a `retryWhen` predicate, a `beforeRetry` hook and an
+abort signal, and can retry a `runTask` call:
 
 ```typescript
 type RetryDelay = number | ((attempt: number) => number);
@@ -818,9 +819,11 @@ interface RetrySettings extends RetryDefaults {   // runTask's third argument
 
 - **Delay function.** `attempt` is the attempt that just failed, from 1. A
   schedule of 5 s, then 30 s longer on each retry, is
-  `(attempt) => 5000 + 30000 * (attempt - 1)`. A step's numeric `retryDelay`
-  wins over the runner's function. A function that returns a negative or
-  non-finite number fails the step, or the `runTask` call.
+  `(attempt) => 5000 + 30000 * (attempt - 1)`. A flow step declared in code
+  can set `retryDelay` to its own function. YAML steps take only a number.
+  Either way, a step's own `retryDelay` wins over the runner's. A
+  function that returns a negative or non-finite number fails the step, or the
+  `runTask` call.
 - **`retryWhen`.** Decides from the result, such as an error code, instead of
   matching `retryOn` against the message. A runner-wide `retryWhen` also
   replaces a `runTask` call's `retryOn`. A `TaskOptionsError` is never

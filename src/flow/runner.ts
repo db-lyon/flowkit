@@ -301,7 +301,8 @@ export interface PlanStep {
   skipped: boolean;
   options?: Record<string, unknown>;
   retries?: number;
-  retryDelay?: number;
+  /** A fixed delay in milliseconds, or a function of the attempt; see `RetryDelay`. */
+  retryDelay?: RetryDelay;
   retryOn?: string;
   /** Conditional execution — evaluated at run time, so plan reports it unresolved. */
   when?: string | boolean;
@@ -1013,7 +1014,7 @@ export class FlowRunner {
       ...(retry
         ? {
             retries: retry.retries ?? 0,
-            ...(typeof retry.retryDelay === 'number' ? { retryDelay: retry.retryDelay } : {}),
+            ...(retry.retryDelay !== undefined ? { retryDelay: retry.retryDelay } : {}),
             ...(retry.retryOn !== undefined ? { retryOn: retry.retryOn } : {}),
           }
         : {}),
