@@ -11,6 +11,15 @@ import type {
 import { findSourceFallbacks as rootFindSourceFallbacks, resolveName as rootResolveName } from '@db-lyon/flowkit';
 import { findSourceFallbacks as taskFindSourceFallbacks } from '@db-lyon/flowkit/task';
 import type { ShellTaskOptions as RootShellTaskOptions } from '@db-lyon/flowkit';
+import type {
+  RetryDelay as RootRetryDelay,
+  RetryWhen as RootRetryWhen,
+  RetryStopRequest as RootRetryStopRequest,
+  RetryStop as RootRetryStop,
+  RetryDefaults as RootRetryDefaults,
+  RetrySettings as RootRetrySettings,
+} from '@db-lyon/flowkit';
+import type { BeforeRetry as FlowBeforeRetry } from '@db-lyon/flowkit/flow';
 import type { ShellTaskOptions as TaskShellTaskOptions } from '@db-lyon/flowkit/task';
 import type {
   AgentPromptOptions as RootAgentPromptOptions,
@@ -306,6 +315,20 @@ async function publicPrimitives(runner: InstanceType<typeof RootFlowRunner>): Pr
   const warnings: RootRunWarning[] | undefined = (await runner.runTask('item')).warnings;
   void [d, fd, pf2, issues, plan, warnings];
 }
+
+// Retry hooks: per-call runTask settings and runner-wide defaults.
+async function retryPrimitives(runner: InstanceType<typeof RootFlowRunner>): Promise<void> {
+  const delay: RootRetryDelay = (attempt) => 5000 + 30000 * (attempt - 1);
+  const retryWhen: RootRetryWhen = (result) => result.error?.name === 'Busy';
+  const beforeRetry: FlowBeforeRetry = (): RootRetryStopRequest => ({ stop: 'RETRY_WAIT' });
+  const defaults: RootRetryDefaults = { retryDelay: delay, retryWhen };
+  const settings: RootRetrySettings = { ...defaults, retries: 3, priorAttempts: 1, beforeRetry, signal: new AbortController().signal };
+  const result = await runner.runTask('item', {}, settings);
+  const stop: RootRetryStop | undefined = result.retryStop;
+  const attempts: number | undefined = result.attempts;
+  void [stop, attempts];
+}
+void retryPrimitives;
 
 const registryOptions: RootTaskRegistryOptions = { baseDir: '/project' };
 const baseDirRegistry: string | undefined = new RootTaskRegistry(registryOptions).baseDir;

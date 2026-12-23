@@ -7,7 +7,7 @@ import type { TokenLedger } from './token-ledger.js';
 import { resolvePathReferences, type ReferenceContext } from '../references.js';
 import { resolveTaskCall } from './task-resolution.js';
 import type { RunWarning } from './warnings.js';
-import type { FlowStepResult } from '../flow/runner.js';
+import type { FlowStepResult, RetryStop } from '../flow/runner.js';
 import type {
   ChildStepRunner,
   ChildStepSpec,
@@ -207,6 +207,17 @@ export interface TaskResult {
    * runner; a task does not fill it itself.
    */
   children?: FlowStepResult[];
+  /**
+   * Attempts made, counting `priorAttempts`. Set by `FlowRunner.runTask` when
+   * called with retry settings.
+   */
+  attempts?: number;
+  /**
+   * Set by `FlowRunner.runTask` when retrying ended early: `beforeRetry`
+   * returned `{ stop }`, or the signal aborted. `success` stays false; this
+   * marks the failure as resumable or cancelled rather than final.
+   */
+  retryStop?: RetryStop;
 }
 
 export abstract class BaseTask<TOpts = Record<string, unknown>> {

@@ -16,4 +16,11 @@ export type {
   ConditionContext,
   ConditionEvaluator,
   OptionsScope,
+  RetryDelay,
+  RetryWhen,
+  BeforeRetry,
+  RetryStopRequest,
+  RetryStop,
+  RetryDefaults,
+  RetrySettings,
 } from './runner.js';

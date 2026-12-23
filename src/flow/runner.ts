@@ -216,6 +216,11 @@ export interface FlowStepResult {
   /** Failed attempts before the final one, in execution order. */
   previousAttempts?: FlowStepResult[];
   /**
+   * Set when retrying ended early: `beforeRetry` stopped it, or the signal
+   * aborted. The step still counts as failed in the flow.
+   */
+  retryStop?: RetryStop;
+  /**
    * Why the step was skipped: 'static' (skip list / task: None / flow: None),
    * 'when' (condition false) or 'check' (a `skip` check fired).
    */
@@ -369,6 +374,116 @@ export interface FlowRunnerHooks {
   beforeStep?(step: PlanStep): Promise<void>;
   afterStep?(step: PlanStep, result: FlowStepResult): Promise<void>;
   onStepError?(step: PlanStep, error: Error, completed: FlowStepResult[]): Promise<void>;
+  /**
+   * Called after a failed attempt the policy will retry, before the delay.
+   * Return `{ stop }` to end retrying with a resumable outcome. See `BeforeRetry`.
+   */
+  beforeRetry?: BeforeRetry;
+}
+
+/**
+ * The wait before the next attempt, in milliseconds: a fixed number, or a
+ * function of the attempt that just failed. `attempt` is 1-based and counts
+ * `priorAttempts`, so a resumed run continues its schedule. cci's schedule,
+ * 5 s and then 30 s longer on each retry, is
+ * `(attempt) => 5000 + 30000 * (attempt - 1)`.
+ */
+export type RetryDelay = number | ((attempt: number) => number);
+
+/**
+ * Decides whether a failed attempt is retried, from its result: a task step's
+ * `TaskResult`, or a flow step's `FlowRunResult`. When given, it replaces the
+ * `retryOn` substring match. A `TaskOptionsError` is never retried, and the
+ * attempt limit still applies.
+ */
+export type RetryWhen = (
+  result: TaskResult | FlowRunResult,
+  attempt: number,
+) => boolean | Promise<boolean>;
+
+/** What `beforeRetry` returns to end retrying with a resumable outcome. */
+export interface RetryStopRequest {
+  /** A caller-chosen code, e.g. `'RETRY_WAIT'`. Reported as `RetryStop.stop`. */
+  stop: string;
+}
+
+/**
+ * Called after a failed attempt the policy will retry, before the delay.
+ * `attempt` is the attempt that just failed; `delayMs` the wait before the
+ * next. Returning `{ stop }` ends retrying: the result is the failed attempt's,
+ * marked with a `RetryStop` so the caller can tell it from a plain failure and
+ * resume later with `priorAttempts`.
+ */
+export type BeforeRetry = (
+  step: PlanStep,
+  attempt: number,
+  delayMs: number,
+) => void | RetryStopRequest | Promise<void | RetryStopRequest>;
+
+/**
+ * Why retrying ended before the attempt limit. Set on `TaskResult.retryStop`
+ * (from `runTask`) and `FlowStepResult.retryStop`.
+ */
+export interface RetryStop {
+  /** `stopped`: `beforeRetry` returned `{ stop }`. `cancelled`: the signal aborted. */
+  reason: 'stopped' | 'cancelled';
+  /** The code `beforeRetry` returned. Absent when cancelled. */
+  stop?: string;
+  /** The attempt that failed last, counting `priorAttempts`. */
+  attempt: number;
+  /** The delay the next attempt would have waited. */
+  delayMs: number;
+}
+
+/**
+ * Runner-wide retry defaults, set as `FlowRunnerConfig.retry`. They apply to
+ * every step with `retries`, and to `runTask` calls that pass retry settings.
+ */
+export interface RetryDefaults {
+  /** Used when a step sets no `retryDelay` of its own. */
+  retryDelay?: RetryDelay;
+  /** Replaces every step's `retryOn` match. */
+  retryWhen?: RetryWhen;
+}
+
+/**
+ * Per-call retry settings for `runTask`. Each field left out falls back to the
+ * runner's: `FlowRunnerConfig.retry`, `hooks.beforeRetry` and `context.signal`.
+ */
+export interface RetrySettings extends RetryDefaults {
+  /** Retries after the first attempt. Default 0. */
+  retries?: number;
+  /** Retry only when the error message contains this text. Ignored when `retryWhen` is set. */
+  retryOn?: string;
+  beforeRetry?: BeforeRetry;
+  /**
+   * Attempts already made, by an earlier run this call resumes. Attempt
+   * numbers continue from it, and it counts against `retries`: with
+   * `retries: 3` and `priorAttempts: 2`, at most two more attempts run. At
+   * least one attempt always runs. Default 0.
+   */
+  priorAttempts?: number;
+  /** Aborting it during a retry delay ends retrying at once. */
+  signal?: AbortSignal;
+}
+
+/** One retry policy, resolved from a step or a `runTask` call. Internal. */
+interface RetryPolicy {
+  retries: number;
+  retryDelay: RetryDelay;
+  retryOn?: string;
+  retryWhen?: RetryWhen;
+  beforeRetry?: BeforeRetry;
+  priorAttempts: number;
+  signal?: AbortSignal;
+}
+
+/** What `withRetry` returns. Internal. */
+interface RetryOutcome<T> {
+  result: T;
+  attempts: number;
+  previousAttempts?: FlowStepResult[];
+  retryStop?: RetryStop;
 }
 
 /** Task-like object returned by a host-supplied nested agent factory. */
@@ -434,6 +549,11 @@ export interface FlowRunnerConfig {
    * flow a run starts on and every flow nested under it. Default false.
    */
   strictStepReferences?: boolean;
+  /**
+   * Runner-wide retry defaults: a delay function and a `retryWhen` predicate.
+   * `hooks.beforeRetry` and `context.signal` also shape every retry.
+   */
+  retry?: RetryDefaults;
 }
 
 /**
@@ -481,6 +601,7 @@ export class FlowRunner {
   private nestedAgentTaskFactory: NestedAgentTaskFactory;
   private optionsScope: OptionsScope;
   private strictStepReferences: boolean;
+  private retryDefaults: RetryDefaults;
   private runDepth = 0;
   /**
    * Reference scope outside any step: the host namespaces, no step results.
@@ -516,6 +637,7 @@ export class FlowRunner {
     this.agents = config.agents ?? {};
     this.optionsScope = config.optionsScope ?? 'flat';
     this.strictStepReferences = config.strictStepReferences ?? false;
+    this.retryDefaults = config.retry ?? {};
     this.nestedAgentTaskFactory =
       config.nestedAgentTaskFactory ?? ((ctx, options) => new AgentTask(ctx, options));
 
@@ -709,12 +831,13 @@ export class FlowRunner {
         // A child flow is never the top of a run, even under a bare runTask.
         this.runDepth++;
         try {
-          const { result: nested, attempts, previousAttempts } = await this.withRetry(planStep, () => this.runWith(
+          const { result: nested, attempts, previousAttempts, retryStop } = await this.withRetry(planStep, () => this.runWith(
             { flowName: name, params: options, rollbackOwnedByAncestor: sink.rollbackOwned },
             {},
           ));
           record.attempts = attempts;
           if (previousAttempts) record.previousAttempts = previousAttempts;
+          if (retryStop) record.retryStop = retryStop;
           record.result = {
             success: nested.success,
             data: { stepCount: nested.steps.length },
@@ -731,7 +854,7 @@ export class FlowRunner {
       }
     } else {
       const refs = this.scopedFor(sink.references, name);
-      const { result, attempts, previousAttempts } = await this.withRetry(planStep, async () => {
+      const { result, attempts, previousAttempts, retryStop } = await this.withRetry(planStep, async () => {
         let resolved: ResolvedTask;
         try {
           resolved = resolveTaskCall(name, this.tasks, options, refs);
@@ -750,6 +873,7 @@ export class FlowRunner {
       record.result = result;
       record.attempts = attempts;
       if (previousAttempts) record.previousAttempts = previousAttempts;
+      if (retryStop) record.retryStop = retryStop;
     }
     record.duration = Date.now() - start;
     await this.hooks.afterStep?.(planStep, record);
@@ -856,8 +980,44 @@ export class FlowRunner {
    * A flow is a composition of these; this is the same primitive each flow step
    * executes (see `executeTask`), so a task behaves identically whether it's run
    * on its own or as a step. `options` merge over the task's configured defaults.
+   *
+   * `retry` gives this call a retry policy, as a flow step's `retries` would.
+   * With it, the result carries `attempts`, and `retryStop` when retrying
+   * ended early. Without it, the task runs once, as before.
    */
-  async runTask(taskName: string, options: Record<string, unknown> = {}): Promise<TaskResult> {
+  async runTask(
+    taskName: string,
+    options: Record<string, unknown> = {},
+    retry?: RetrySettings,
+  ): Promise<TaskResult> {
+    if (retry) {
+      const invalid = invalidRetrySettings(retry);
+      if (invalid) return { success: false, error: new TypeError(`runTask("${taskName}"): ${invalid}`) };
+      const step: PlanStep = {
+        stepNumber: 0,
+        type: 'task',
+        name: taskName,
+        skipped: false,
+        options,
+        retries: retry.retries ?? 0,
+        ...(typeof retry.retryDelay === 'number' ? { retryDelay: retry.retryDelay } : {}),
+        ...(retry.retryOn !== undefined ? { retryOn: retry.retryOn } : {}),
+      };
+      try {
+        const { result, attempts, retryStop } = await this.withRetry(
+          step,
+          () => this.runTaskOnce(taskName, options),
+          this.callPolicy(retry),
+        );
+        return { ...result, attempts, ...(retryStop ? { retryStop } : {}) };
+      } catch (err) {
+        return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
+      }
+    }
+    return this.runTaskOnce(taskName, options);
+  }
+
+  private async runTaskOnce(taskName: string, options: Record<string, unknown>): Promise<TaskResult> {
     this.logger.info({ task: taskName }, `Running task ${taskName}`);
     // A direct invocation's `options` stand in for a step's configured options,
     // so they are interpolated here as a step's would be; `resolveTaskCall` then
@@ -1900,7 +2060,7 @@ export class FlowRunner {
           let stepResult: FlowStepResult;
 
           if (planStep.type === 'task') {
-            const { result: taskResult, attempts, previousAttempts } = await this.executeTaskStepWithRetry(
+            const { result: taskResult, attempts, previousAttempts, retryStop } = await this.executeTaskStepWithRetry(
               planStep,
               this.runtimeOptionsFor(planStep, frame, options.params),
               completedSteps,
@@ -1920,6 +2080,7 @@ export class FlowRunner {
               duration: Date.now() - stepStart,
               attempts,
               ...(previousAttempts ? { previousAttempts } : {}),
+              ...(retryStop ? { retryStop } : {}),
             };
             // A step that FAILED may still have written part of its change, and
             // a task that knows it did attaches the inverse for the part that
@@ -1933,7 +2094,7 @@ export class FlowRunner {
             harvestStep(stepResult, rollbackRecords);
           } else {
             const childParentOptions = this.mergeParentOptions(parentOptions, planStep.options);
-            const { result: nestedResult, attempts, previousAttempts } = await this.withRetry(planStep, () => this.runWith(
+            const { result: nestedResult, attempts, previousAttempts, retryStop } = await this.withRetry(planStep, () => this.runWith(
               {
                 ...options,
                 flowName: planStep.name,
@@ -1960,6 +2121,7 @@ export class FlowRunner {
               nestedSteps: nestedResult.steps,
               attempts,
               ...(previousAttempts ? { previousAttempts } : {}),
+              ...(retryStop ? { retryStop } : {}),
             };
             // Bubble nested rollback records up so the parent can invoke them.
             // A failing child step's record bubbles for the same reason a
@@ -2212,38 +2374,86 @@ export class FlowRunner {
     parentOptions: ParentOptions,
     errorCtx?: { error: Error; step?: string },
     site?: InvocationSite,
-  ): Promise<{ result: TaskResult; attempts: number; previousAttempts?: FlowStepResult[] }> {
+  ): Promise<RetryOutcome<TaskResult>> {
     return this.withRetry(step, () =>
       this.executeTaskStep(step, flowParams, completedSteps, parentOptions, errorCtx, site),
     );
   }
 
-  /** A step's retry policy (`retries`, `retryDelay`, `retryOn`) around one attempt function. */
+  /** A step's policy: its own `retries`, `retryDelay` and `retryOn` over the runner's defaults. */
+  private stepPolicy(step: PlanStep): RetryPolicy {
+    return {
+      retries: step.retries ?? 0,
+      retryDelay: step.retryDelay ?? this.retryDefaults.retryDelay ?? 0,
+      ...(step.retryOn !== undefined ? { retryOn: step.retryOn } : {}),
+      ...(this.retryDefaults.retryWhen ? { retryWhen: this.retryDefaults.retryWhen } : {}),
+      ...(this.hooks.beforeRetry ? { beforeRetry: this.hooks.beforeRetry } : {}),
+      priorAttempts: 0,
+      ...(this.ctx.signal ? { signal: this.ctx.signal } : {}),
+    };
+  }
+
+  /** A `runTask` call's policy: its settings over the runner's defaults. */
+  private callPolicy(settings: RetrySettings): RetryPolicy {
+    const retryWhen = settings.retryWhen ?? this.retryDefaults.retryWhen;
+    const beforeRetry = settings.beforeRetry ?? this.hooks.beforeRetry;
+    const signal = settings.signal ?? this.ctx.signal;
+    return {
+      retries: settings.retries ?? 0,
+      retryDelay: settings.retryDelay ?? this.retryDefaults.retryDelay ?? 0,
+      ...(settings.retryOn !== undefined ? { retryOn: settings.retryOn } : {}),
+      ...(retryWhen ? { retryWhen } : {}),
+      ...(beforeRetry ? { beforeRetry } : {}),
+      priorAttempts: settings.priorAttempts ?? 0,
+      ...(signal ? { signal } : {}),
+    };
+  }
+
+  /**
+   * A retry policy around one attempt function. The policy defaults to the
+   * step's (`retries`, `retryDelay`, `retryOn`) over the runner's defaults.
+   */
   private async withRetry<T extends TaskResult | FlowRunResult>(
     step: PlanStep,
     attemptOnce: () => Promise<T>,
-  ): Promise<{ result: T; attempts: number; previousAttempts?: FlowStepResult[] }> {
-    const maxAttempts = 1 + (step.retries ?? 0);
-    const delayMs = step.retryDelay ?? 0;
+    policy: RetryPolicy = this.stepPolicy(step),
+  ): Promise<RetryOutcome<T>> {
+    const maxAttempts = 1 + policy.retries;
     const previousAttempts: FlowStepResult[] = [];
-    for (let attempt = 1; ; attempt++) {
+    for (let attempt = policy.priorAttempts + 1; ; attempt++) {
       const start = Date.now();
       const result = await attemptOnce();
-      const retryMatches = step.retryOn == null || (result.error?.message ?? '').includes(step.retryOn);
-      if (result.success || result.error instanceof TaskOptionsError || !(attempt < maxAttempts) || !retryMatches) {
-        return { result, attempts: attempt, ...(previousAttempts.length ? { previousAttempts } : {}) };
+      const duration = Date.now() - start;
+      const done = (retryStop?: RetryStop): RetryOutcome<T> => ({
+        result,
+        attempts: attempt,
+        ...(previousAttempts.length ? { previousAttempts } : {}),
+        ...(retryStop ? { retryStop } : {}),
+      });
+      if (result.success || result.error instanceof TaskOptionsError || !(attempt < maxAttempts)) return done();
+      const retryMatches = policy.retryWhen
+        ? await policy.retryWhen(result, attempt)
+        : policy.retryOn == null || (result.error?.message ?? '').includes(policy.retryOn);
+      if (!retryMatches) return done();
+      const delayMs = retryDelayFor(policy.retryDelay, attempt);
+      if (policy.signal?.aborted) return done({ reason: 'cancelled', attempt, delayMs });
+      const request = await policy.beforeRetry?.(step, attempt, delayMs);
+      if (request && typeof request.stop === 'string') {
+        return done({ reason: 'stopped', stop: request.stop, attempt, delayMs });
+      }
+      if (!(await waitUnlessAborted(delayMs, policy.signal))) {
+        return done({ reason: 'cancelled', attempt, delayMs });
       }
       previousAttempts.push({
         stepNumber: step.stepNumber,
         name: step.name,
         type: step.type,
         skipped: false,
-        duration: Date.now() - start,
+        duration,
         ...('steps' in result
           ? { nestedSteps: result.steps, result: { success: false, error: result.error } }
           : { result }),
       });
-      if (delayMs > 0) await sleep(delayMs);
       this.logger.info(
         { step: step.stepNumber, task: step.name, attempt, nextAttempt: attempt + 1 },
         `Retrying step ${step.name}`,
@@ -2489,6 +2699,39 @@ function truthy(value: unknown): boolean {
   return !(s === '' || s === 'false' || s === '0' || s === 'null' || s === 'undefined');
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/** Wait `ms`. Resolves false at once if `signal` aborts first, true otherwise. */
+function waitUnlessAborted(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) return Promise.resolve(false);
+  if (ms <= 0) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+/** The wait before the attempt after `attempt`. A delay function must return a finite, nonnegative number. */
+function retryDelayFor(delay: RetryDelay, attempt: number): number {
+  const ms = typeof delay === 'function' ? delay(attempt) : delay;
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) {
+    throw new RangeError(`retryDelay must be a finite, nonnegative number of milliseconds; got ${String(ms)}`);
+  }
+  return ms;
+}
+
+/** Why `runTask`'s retry settings are unusable, or undefined when they are fine. */
+function invalidRetrySettings(settings: RetrySettings): string | undefined {
+  for (const key of ['retries', 'priorAttempts'] as const) {
+    const value = settings[key];
+    if (value !== undefined && !(Number.isSafeInteger(value) && value >= 0)) {
+      return `retry.${key} must be a nonnegative integer; got ${String(value)}`;
+    }
+  }
+  return undefined;
 }

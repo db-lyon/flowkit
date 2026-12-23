@@ -153,6 +153,13 @@ export type {
   HookPhase,
   HookError,
   RollbackResult,
+  RetryDelay,
+  RetryWhen,
+  BeforeRetry,
+  RetryStopRequest,
+  RetryStop,
+  RetryDefaults,
+  RetrySettings,
 } from './flow/runner.js';
 // Guard — before/after pipeline around a host operation
 export { GuardRegistry } from './guard/registry.js';

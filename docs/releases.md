@@ -1,5 +1,22 @@
 # Release notes
 
+## 0.21.0
+
+### Upgrade checklist
+
+- If a host passes `context.signal`, aborting it during a step's retry delay now ends retrying at once. The step fails with its last result and `retryStop.reason` set to `cancelled`. Before, the delay ran out and the next attempt ran.
+
+### Retry hooks
+
+Code can now shape retries beyond the YAML `retries`, `retryDelay` and `retryOn`. Without these settings, retries behave as in 0.20.0. See [Retry hooks](api-reference.md#retry-hooks).
+
+- **Delay function.** `FlowRunnerConfig.retry.retryDelay` or `runTask`'s `retryDelay` can be `(attempt) => ms`. A step's numeric `retryDelay` still wins.
+- **`retryWhen(result, attempt)`.** Decides from the result, such as an error code. It replaces `retryOn` matching when given.
+- **`beforeRetry(step, attempt, delayMs)`.** Set it in `hooks` or per `runTask` call. Returning `{ stop: 'RETRY_WAIT' }` ends retrying, and the result carries `retryStop` so the caller can tell a resumable stop from a failure.
+- **Cancellation.** The retry delay listens to `context.signal`, or to the `signal` passed to `runTask`.
+- **`priorAttempts`.** A resumed `runTask` call continues its attempt count, delay schedule and retry limit.
+- **`runTask(name, options, retry)`.** The third argument retries a task without a flow step. The result carries `attempts`, and `retryStop` when retrying ended early.
+
 ## 0.20.0
 
 ### Upgrade checklist

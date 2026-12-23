@@ -303,6 +303,11 @@ steps:
 
 Omit `retryOn` to retry on any error. The number of attempts taken appears on `FlowStepResult.attempts`.
 
+Aborting `context.signal` during a delay ends retrying at once. Code can also
+set a delay function, a `retryWhen` predicate that replaces `retryOn`, and a
+`beforeRetry` hook that stops with a resumable outcome. `runTask` takes the same
+settings per call. See [Retry hooks](api-reference.md#retry-hooks).
+
 ## Rollback on failure
 
 Mutating tasks may return a `rollback` record on their `TaskResult` pointing to an inverse task:
