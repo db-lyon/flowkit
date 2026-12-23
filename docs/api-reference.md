@@ -757,14 +757,15 @@ interface FlowRunnerHooks {
 | `beforeStep` | Before each step executes | Main and nested steps, and composite children; not flow-level hook steps |
 | `afterStep` | After each step completes | Main and nested steps, and composite children; not flow-level hook steps |
 | `onStepError` | When a step fails | Main and nested steps; not flow-level hook steps |
-| `beforeRetry` | After a failed attempt that will be retried, before the delay | Every retried step, and `runTask` calls with retry settings |
+| `beforeRetry` | After a failed attempt that will be retried, before the delay | Every retried step, and `runTask` calls with retry settings that set no `beforeRetry` |
 
 ---
 
 ### Retry hooks
 
-A step's `retries`, `retryDelay` and `retryOn` come from YAML. The hooks below
-come from code, and cover what plain data cannot:
+A step's `retries`, `retryDelay` and `retryOn` come from YAML. Code can add a
+delay function, a `retryWhen` predicate, a `beforeRetry` hook and an abort
+signal, and can retry a `runTask` call:
 
 ```typescript
 type RetryDelay = number | ((attempt: number) => number);
@@ -798,24 +799,27 @@ interface RetrySettings extends RetryDefaults {   // runTask's third argument
 }
 ```
 
-- **Delay function.** `attempt` is the attempt that just failed, from 1. cci's
-  schedule, 5 s and then 30 s longer on each retry, is
+- **Delay function.** `attempt` is the attempt that just failed, from 1. A
+  schedule of 5 s, then 30 s longer on each retry, is
   `(attempt) => 5000 + 30000 * (attempt - 1)`. A step's numeric `retryDelay`
   wins over the runner's function. A function that returns a negative or
-  non-finite number fails the step.
+  non-finite number fails the step, or the `runTask` call.
 - **`retryWhen`.** Decides from the result, such as an error code, instead of
-  matching `retryOn` against the message. A `TaskOptionsError` is never
+  matching `retryOn` against the message. A runner-wide `retryWhen` also
+  replaces a `runTask` call's `retryOn`. A `TaskOptionsError` is never
   retried, and the attempt limit still applies.
 - **`beforeRetry`.** Returning `{ stop }` ends retrying. The result is the
   failed attempt's, with `retryStop: { reason: 'stopped', stop, ... }`. In a
-  flow the step still fails the flow, and `FlowStepResult.retryStop` marks it.
-- **Cancellation.** The signal is `RetrySettings.signal` for a `runTask` call,
-  and `context.signal` otherwise. If it aborts during a delay, or before one
-  starts, retrying ends at once with `retryStop: { reason: 'cancelled', ... }`.
-- **`priorAttempts`.** Attempts an earlier run already made. Attempt numbers,
-  the delay function and the `retries` limit continue from it. With
-  `retries: 3` and `priorAttempts: 2`, at most two attempts run. At least one
-  always runs.
+  flow the step fails as any failed step does, so `ignore_failure` still
+  applies, and `FlowStepResult.retryStop` marks it.
+- **Cancellation.** Retrying listens to `context.signal`, or to
+  `RetrySettings.signal` when a `runTask` call passes one. If the signal aborts
+  during a delay, or before one starts, retrying ends at once with
+  `retryStop: { reason: 'cancelled', ... }`.
+- **`priorAttempts`.** Attempts an earlier run already made. Attempt numbers
+  and the delay function continue from it, and it counts against `retries`.
+  With `retries: 3` and `priorAttempts: 2`, at most two attempts run. At least
+  one always runs.
 - **`runTask` settings.** Each field left out falls back to the runner's:
   `FlowRunnerConfig.retry`, `hooks.beforeRetry`, `context.signal`. With
   settings, the result carries `attempts`. Without them, the task runs once, as
