@@ -331,6 +331,11 @@ export interface PlanStep {
    * the registered name it falls back to. See `FlowRunner.fallbacks`.
    */
   fallback?: string;
+  /**
+   * True when the step is a direct `FlowRunner.runTask` call rather than a
+   * flow step. Its `stepNumber` is 0, which a flow step keyed `0` can share.
+   */
+  runTask?: true;
 }
 
 /**
@@ -984,6 +989,10 @@ export class FlowRunner {
    * `retry` gives this call a retry policy, as a flow step's `retries` would.
    * With it, the result carries `attempts`, and `retryStop` when retrying
    * ended early. Without it, the task runs once, as before.
+   *
+   * The call fires the step hooks a flow's main step gets, as step number 0:
+   * `beforeStep`, then the attempts, then `afterStep`, then `onStepError` once
+   * if the call failed. Retries happen between `beforeStep` and `afterStep`.
    */
   async runTask(
     taskName: string,
@@ -993,28 +1002,78 @@ export class FlowRunner {
     if (retry) {
       const invalid = invalidRetrySettings(retry);
       if (invalid) return { success: false, error: new TypeError(`runTask("${taskName}"): ${invalid}`) };
-      const step: PlanStep = {
-        stepNumber: 0,
-        type: 'task',
-        name: taskName,
-        skipped: false,
-        options,
-        retries: retry.retries ?? 0,
-        ...(typeof retry.retryDelay === 'number' ? { retryDelay: retry.retryDelay } : {}),
-        ...(retry.retryOn !== undefined ? { retryOn: retry.retryOn } : {}),
-      };
+    }
+    const step: PlanStep = {
+      stepNumber: 0,
+      type: 'task',
+      name: taskName,
+      skipped: false,
+      options,
+      runTask: true,
+      ...(retry
+        ? {
+            retries: retry.retries ?? 0,
+            ...(typeof retry.retryDelay === 'number' ? { retryDelay: retry.retryDelay } : {}),
+            ...(retry.retryOn !== undefined ? { retryOn: retry.retryOn } : {}),
+          }
+        : {}),
+    };
+    const start = Date.now();
+    const record: FlowStepResult = { stepNumber: 0, type: 'task', name: taskName, skipped: false, duration: 0 };
+
+    // As for a flow step: a throwing `beforeStep` fails the call, skips the
+    // task and `afterStep`, and still reaches `onStepError`.
+    try {
+      await this.hooks.beforeStep?.(step);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      record.result = { success: false, error };
+      record.duration = Date.now() - start;
+      await this.notifyStepError(step, error, [record]);
+      return record.result;
+    }
+
+    if (retry) {
       try {
-        const { result, attempts, retryStop } = await this.withRetry(
+        const { result, attempts, previousAttempts, retryStop } = await this.withRetry(
           step,
           () => this.runTaskOnce(taskName, options),
           this.callPolicy(retry),
         );
-        return { ...result, attempts, ...(retryStop ? { retryStop } : {}) };
+        record.result = { ...result, attempts, ...(retryStop ? { retryStop } : {}) };
+        record.attempts = attempts;
+        if (previousAttempts) record.previousAttempts = previousAttempts;
+        if (retryStop) record.retryStop = retryStop;
       } catch (err) {
-        return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
+        record.result = { success: false, error: err instanceof Error ? err : new Error(String(err)) };
+      }
+    } else {
+      record.result = await this.runTaskOnce(taskName, options);
+    }
+    record.duration = Date.now() - start;
+
+    // As for a flow step: a throwing `afterStep` fails a call that succeeded,
+    // and is ignored for one that already failed.
+    try {
+      await this.hooks.afterStep?.(step, record);
+    } catch (err) {
+      if (record.result.success) {
+        record.result = { ...record.result, success: false, error: err instanceof Error ? err : new Error(String(err)) };
       }
     }
-    return this.runTaskOnce(taskName, options);
+    if (!record.result.success) {
+      await this.notifyStepError(step, record.result.error ?? new Error(`Task ${taskName} failed`), [record]);
+    }
+    return record.result;
+  }
+
+  /** `hooks.onStepError`, whose own failure is logged and never changes the outcome. */
+  private async notifyStepError(step: PlanStep, error: Error, completed: FlowStepResult[]): Promise<void> {
+    try {
+      await this.hooks.onStepError?.(step, error, completed);
+    } catch (err) {
+      this.logger.warn({ err, step: step.stepNumber }, 'onStepError failed');
+    }
   }
 
   private async runTaskOnce(taskName: string, options: Record<string, unknown>): Promise<TaskResult> {

@@ -1,5 +1,15 @@
 # Release notes
 
+## 0.22.0
+
+### Upgrade checklist
+
+- If a host sets `beforeStep`, `afterStep` or `onStepError`, they now also fire for `runTask` calls. A hook that must tell these calls from flow steps can check `step.runTask`, which only a `runTask` call sets. `stepNumber` 0 is not enough, since a flow step keyed `0` has it too. A throwing `beforeStep` now fails a `runTask` call without running the task, and a throwing `afterStep` fails a call that succeeded.
+
+### Step hooks for `runTask`
+
+A `runTask` call fires `beforeStep`, `afterStep` and `onStepError` in the same order as for a flow's main step, so a host can observe tasks it runs without a flow. With retry settings, each hook fires once around all attempts. A runner without these hooks behaves as in 0.21.0. See [`FlowRunnerHooks`](api-reference.md#flowrunnerhooks).
+
 ## 0.21.0
 
 ### Upgrade checklist

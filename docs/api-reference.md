@@ -728,6 +728,7 @@ interface PlanStep {
   deprecated?: boolean | string;   // plan mode: the target is deprecated
   replaced_by?: string;
   composite?: 'expanded' | 'opaque'; // plan mode with expandComposites
+  runTask?: true;                  // a direct runTask call, as hooks see it
 }
 ```
 
@@ -754,10 +755,26 @@ interface FlowRunnerHooks {
 |------|-------|-------|
 | `beforeRun` | Once before execution starts | Top-level flow only |
 | `afterRun` | Once after execution completes | Top-level flow only |
-| `beforeStep` | Before each step executes | Main and nested steps, and composite children; not flow-level hook steps |
-| `afterStep` | After each step completes | Main and nested steps, and composite children; not flow-level hook steps |
-| `onStepError` | When a step fails | Main and nested steps; not flow-level hook steps |
+| `beforeStep` | Before each step executes | Main and nested steps, composite children and `runTask` calls; not flow-level hook steps |
+| `afterStep` | After each step completes | Main and nested steps, composite children and `runTask` calls; not flow-level hook steps |
+| `onStepError` | When a step fails | Main and nested steps and `runTask` calls; not flow-level hook steps |
 | `beforeRetry` | After a failed attempt that will be retried, before the delay | Every retried step, and `runTask` calls with retry settings that set no `beforeRetry` |
+
+For a flow's main step, the step hooks fire once around all its attempts:
+`beforeStep`, every attempt, `afterStep`, then `onStepError` once if the step
+failed. If `beforeStep` throws, the step fails without running, and
+`onStepError` follows without `afterStep`. A failing step under
+`ignore_failure` gets no `onStepError`; if its `beforeStep` threw, it gets
+`afterStep` instead. If `afterStep` throws, a step that succeeded or was
+skipped fails, and `onStepError` follows. A throwing `onStepError` is logged
+and changes nothing.
+
+A `runTask` call fires the same hooks in the same order. Its `PlanStep` has
+`runTask: true`, `stepNumber` 0 and the call's `options`. `afterStep` gets the
+call's `FlowStepResult`. With retry settings, it carries `attempts`, plus
+`previousAttempts` and `retryStop` when they apply. `onStepError` gets that
+result as its only completed step. Invalid retry settings fail the call before
+any hook fires.
 
 ---
 
