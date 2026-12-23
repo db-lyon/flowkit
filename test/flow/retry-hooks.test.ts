@@ -235,6 +235,62 @@ describe('retry hook: per-step delay function', () => {
   });
 });
 
+describe('retry hook: child step delay function', () => {
+  it('waits the delays a composite child’s function computes', async () => {
+    const script: Script = { calls: 0, results: [fail(), fail(), ok] };
+    const seen: number[] = [];
+    const delays: Array<[string, number, number]> = [];
+    class ScriptedTask extends BaseTask {
+      get taskName() {
+        return 'scripted';
+      }
+      async execute(): Promise<TaskResult> {
+        script.calls++;
+        return script.results[Math.min(script.calls, script.results.length) - 1]!;
+      }
+    }
+    class ParentTask extends BaseTask {
+      get taskName() {
+        return 'parent';
+      }
+      async execute(): Promise<TaskResult> {
+        // Typed as ChildStepSpec with no cast: a function delay is accepted.
+        const child = await this.step('scripted', {}, {
+          retries: 3,
+          retryDelay: (attempt) => (seen.push(attempt), 5 + 10 * (attempt - 1)),
+        });
+        return { success: child.success, error: child.error };
+      }
+    }
+    const runner = new FlowRunner({
+      tasks: {
+        scripted: { class_path: 'test.Scripted', options: {} },
+        parent: { class_path: 'test.Parent', options: {} },
+      },
+      flows: { f: { steps: { '1': { task: 'parent' } } } },
+      registry: new TaskRegistry()
+        .registerClassPath('test.Scripted', ScriptedTask as unknown as TaskConstructor)
+        .registerClassPath('test.Parent', ParentTask as unknown as TaskConstructor),
+      context: {},
+      retry: { retryDelay: () => 60_000 },
+      hooks: { beforeRetry: (step, attempt, delayMs) => void delays.push([step.name, attempt, delayMs]) },
+    });
+    const started = Date.now();
+    const result = await runner.run({ flowName: 'f' });
+    expect(result.success).toBe(true);
+    expect(script.calls).toBe(3);
+    expect(seen).toEqual([1, 2]);
+    expect(delays).toEqual([
+      ['scripted', 1, 5],
+      ['scripted', 2, 15],
+    ]);
+    const elapsed = Date.now() - started;
+    // 5 + 15 ms; a little slack for timer granularity.
+    expect(elapsed).toBeGreaterThanOrEqual(15);
+    expect(elapsed).toBeLessThan(60_000);
+  });
+});
+
 describe('retry hook: retryWhen', () => {
   it('retries on a structured error code and replaces the retryOn substring match', async () => {
     const seen: number[] = [];

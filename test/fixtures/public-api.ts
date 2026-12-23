@@ -21,6 +21,8 @@ import type {
 } from '@db-lyon/flowkit';
 import type { BeforeRetry as FlowBeforeRetry } from '@db-lyon/flowkit/flow';
 import type { FlowStep as RootFlowStep, FlowDefinition as RootFlowDefinition } from '@db-lyon/flowkit';
+import type { ChildStepSpec as RootChildStepSpec } from '@db-lyon/flowkit';
+import type { ChildStepSpec as TaskChildStepSpec } from '@db-lyon/flowkit/task';
 import type { ShellTaskOptions as TaskShellTaskOptions } from '@db-lyon/flowkit/task';
 import type {
   AgentPromptOptions as RootAgentPromptOptions,
@@ -331,7 +333,12 @@ async function retryPrimitives(runner: InstanceType<typeof RootFlowRunner>): Pro
   const step: RootFlowStep = { task: 'item', retries: 3, retryDelay: delay };
   const flow: RootFlowDefinition = { steps: { '1': step } };
   const planDelay: RootRetryDelay | undefined = runner.describeFlow('f').steps[0]?.retryDelay;
-  void [stop, attempts, flow, planDelay];
+  // A composite's child step takes it too, with no cast.
+  const childSpec: RootChildStepSpec = { retries: 3, retryDelay: delay };
+  const taskChildSpec: TaskChildStepSpec = childSpec;
+  const childDelay: RootRetryDelay | undefined = taskChildSpec.retryDelay;
+  const stepDelay: RootFlowStep['retryDelay'] = childDelay;
+  void [stop, attempts, flow, planDelay, stepDelay];
 }
 void retryPrimitives;
 

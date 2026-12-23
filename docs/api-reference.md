@@ -206,7 +206,7 @@ abstract class BaseTask<TOpts = Record<string, unknown>> {
 }
 
 type ChildStepTarget = string | { task: string } | { flow: string };
-interface ChildStepSpec { retries?: number; retryDelay?: number; retryOn?: string }
+interface ChildStepSpec { retries?: number; retryDelay?: RetryDelay; retryOn?: string }  // ms, or (attempt) => ms
 type ChildPlanEntry =
   | { task: string; options?: Record<string, unknown> }
   | { flow: string; options?: Record<string, unknown> };

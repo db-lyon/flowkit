@@ -1,5 +1,11 @@
 # Release notes
 
+## 0.23.1
+
+### Fix
+
+`ChildStepSpec.retryDelay`, the third argument of `this.step()` and `ctx.step`, is now typed `RetryDelay`: a number of milliseconds or `(attempt) => ms`, the same as a flow step's `retryDelay`. The runner already accepted a function there, but the type allowed only a number, so callers had to cast. Code that reads `ChildStepSpec.retryDelay` as a number must handle the function. See [Composite tasks](custom-tasks.md#composite-tasks).
+
 ## 0.23.0
 
 ### Upgrade checklist

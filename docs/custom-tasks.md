@@ -174,7 +174,8 @@ through the runner's bookkeeping, exactly like a flow step:
   therefore visible in the run result tree;
 - the runner's `beforeStep` / `afterStep` hooks fire for it, with that path;
 - the step retry policy applies (`{ retries, retryDelay, retryOn }` as the third
-  argument), as do option schemas and deprecation warnings;
+  argument, where `retryDelay` is milliseconds or `(attempt) => ms`, as on a
+  flow step), as do option schemas and deprecation warnings;
 - its rollback record is harvested with the parent's: inside a flow with
   `rollback_on_failure`, children unwind in reverse after the parent's own
   record.
