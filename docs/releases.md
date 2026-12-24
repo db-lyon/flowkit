@@ -1,6 +1,6 @@
 # Release notes
 
-## Unreleased
+## 0.25.0
 
 ### Environment and terminal for shell commands
 
