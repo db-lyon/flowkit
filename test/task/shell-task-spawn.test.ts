@@ -355,6 +355,27 @@ describe('ShellTask spawn boundaries', () => {
     expect(spawnMock).toHaveBeenCalledWith('echo hi', expect.objectContaining({ windowsHide: true }));
   });
 
+  it('gives an interactive command the terminal, in the process group that can read it', async () => {
+    const child = processStub(312);
+    // Node gives a child with inherited stdio no streams.
+    spawnMock.mockReturnValueOnce(Object.assign(child, { stdout: null, stderr: null }));
+    const resultPromise = new ShellTask({}, {
+      command: 'ask',
+      interactive: true,
+      signal: new AbortController().signal,
+    }).run();
+    child.emit('close', 3, null);
+
+    await expect(resultPromise).resolves.toMatchObject({
+      success: false,
+      error: expect.objectContaining({ message: 'Shell command failed (exit 3)' }),
+      data: { exitCode: 3, stderr: '', stdout: '' },
+    });
+    const [, options] = spawnMock.mock.calls[0]!;
+    expect(options).toMatchObject({ stdio: 'inherit', windowsHide: false });
+    expect(options).not.toHaveProperty('detached');
+  });
+
   it('settles a no-signal timeout when its kill emits error without close', async () => {
     const child = processStub(801);
     spawnMock.mockReturnValueOnce(child);

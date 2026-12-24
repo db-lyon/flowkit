@@ -1,5 +1,11 @@
 # Release notes
 
+## Unreleased
+
+### Environment and terminal for shell commands
+
+`ShellTask` takes three new options. `env` sets environment variables for the command. `inheritEnv: false` keeps the environment of the process from it. `interactive: true` gives it the process's own stdin, stdout and stderr, so a person can answer it. Commands that set none of them run as before. See [ShellTask options](custom-tasks.md#shelltask-options).
+
 ## 0.24.0
 
 ### Retry predicate per child step

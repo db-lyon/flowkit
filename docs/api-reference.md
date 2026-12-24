@@ -350,6 +350,9 @@ class ShellTask extends BaseTask<ShellTaskOptions> {
 | `command` | `string` | (required) | Shell command to execute |
 | `cwd` | `string` | `undefined` | Working directory. Inside a source, defaults to the source's `projectDir` |
 | `timeout` | `number` | `300000` | Timeout in milliseconds (5 min) |
+| `env` | `Record<string, string>` | `undefined` | Environment variables for the command, added to the inherited ones |
+| `inheritEnv` | `boolean` | `true` | Whether the command also gets the environment of this process |
+| `interactive` | `boolean` | `false` | Give the command this process's stdin, stdout and stderr. Its output is not captured |
 | `signal` | `AbortSignal` | `undefined` | Cancels this individual programmatic invocation; not representable in YAML |
 
 **Success result:** `data.output` contains trimmed stdout.

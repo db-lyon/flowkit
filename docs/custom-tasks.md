@@ -413,7 +413,16 @@ tasks:
 | `command` | `string` | (required) | The shell command to execute |
 | `cwd` | `string` | `undefined` | Working directory |
 | `timeout` | `number` | `300000` (5 min) | Timeout in milliseconds |
+| `env` | `Record<string, string>` | `undefined` | Environment variables for the command. One that the process also has is replaced |
+| `inheritEnv` | `boolean` | `true` | Whether the command also gets the environment of the process. With `false` it gets only `env` |
+| `interactive` | `boolean` | `false` | Give the command the process's own stdin, stdout and stderr, so a person can answer it |
 | `signal` | `AbortSignal` | `undefined` | Cancels one programmatic invocation; cannot be specified in YAML |
+
+With `inheritEnv: false` the command has no `PATH` unless `env` sets one. The
+output of an interactive command goes straight to the terminal, so it is not
+logged, and `output`, `stdout` and `stderr` in the result are empty. On POSIX an
+interactive command shares the process group of the host, so cancelling it stops
+its shell but may leave the shell's own children running.
 
 On success, `result.data.output` contains the trimmed stdout. On failure, `result.data` includes `exitCode`, `stderr`, and `stdout`.
 

@@ -2,7 +2,7 @@ import { mkdtemp, rm, access, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { ShellTask } from '../../src/task/shell-task.js';
+import { ShellTask, type ShellTaskOptions } from '../../src/task/shell-task.js';
 import type { Logger } from '../../src/logger.js';
 
 const SHELL_TASK_CANCELLED_MESSAGE = 'Shell command cancelled';
@@ -339,6 +339,48 @@ describe('ShellTask', () => {
 
     expect(result.success).toBe(false);
     expect(result.error?.message).toBe('Shell command timed out after 10ms');
+  });
+
+  describe('environment', () => {
+    const inherited = 'FLOWKIT_SHELL_INHERITED';
+    const print = nodeCommand(
+      `process.stdout.write(JSON.stringify([process.env.${inherited}, process.env.FLOWKIT_SHELL_OWN]))`,
+    );
+    const seen = async (options: Partial<ShellTaskOptions>) => {
+      vi.stubEnv(inherited, 'parent');
+      try {
+        const result = await new ShellTask({}, { command: print, ...options }).run();
+        expect(result.success, String(result.error)).toBe(true);
+        return JSON.parse((result.data as { output: string }).output);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    };
+
+    it('adds variables to the inherited environment, and replaces one it already has', async () => {
+      expect(await seen({ env: { FLOWKIT_SHELL_OWN: 'own' } })).toEqual(['parent', 'own']);
+      expect(await seen({ env: { [inherited]: 'own' } })).toEqual(['own', null]);
+    });
+
+    it('passes only its own variables when inheritEnv is false', async () => {
+      expect(await seen({ inheritEnv: false, env: { FLOWKIT_SHELL_OWN: 'own' } })).toEqual([null, 'own']);
+      expect(await seen({ inheritEnv: false })).toEqual([null, null]);
+    });
+
+    it.runIf(process.platform === 'win32')('replaces an inherited variable whose name differs only in case', async () => {
+      expect(await seen({ env: { [inherited.toLowerCase()]: 'own' } })).toEqual(['own', null]);
+    });
+  });
+
+  it.each([
+    [{ env: { A: 1 } }, /"env"/],
+    [{ env: 'A=1' }, /"env"/],
+    [{ inheritEnv: 'false' }, /"inheritEnv"/],
+    [{ interactive: 'false' }, /"interactive"/],
+  ])('rejects %j', async (options, message) => {
+    const result = await new ShellTask({}, { command: 'echo hi', ...options } as unknown as ShellTaskOptions).run();
+    expect(result.success).toBe(false);
+    expect(result.error?.message).toMatch(message);
   });
 
   it('requires a command option', async () => {

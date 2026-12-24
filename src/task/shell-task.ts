@@ -13,6 +13,15 @@ export interface ShellTaskOptions {
   command: string;
   cwd?: string;
   timeout?: number;
+  /** Environment variables for the command. One that this process also has is replaced. */
+  env?: Record<string, string>;
+  /** Whether the command also gets the environment of this process. Default true. */
+  inheritEnv?: boolean;
+  /**
+   * Give the command this process's own stdin, stdout and stderr, so a person can
+   * answer it. Its output is neither logged nor captured. Default false.
+   */
+  interactive?: boolean;
   /** Cancels this individual shell invocation when aborted. */
   signal?: AbortSignal;
 }
@@ -24,6 +33,27 @@ function isAbortSignal(value: unknown): value is AbortSignal {
   // A structural check can admit a lookalike whose addEventListener throws
   // after spawn, recreating the detached-child leak this validation prevents.
   return value instanceof AbortSignal;
+}
+
+function isEnvironment(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === 'string')
+  );
+}
+
+/** The environment for a command, or undefined to inherit this process's unchanged. */
+function commandEnv(env: Record<string, string> | undefined, inherit: boolean) {
+  if (inherit && env === undefined) return undefined;
+  if (!inherit) return { ...env };
+  // Windows ignores the case of a name. With both `Path` and `PATH`, Node keeps
+  // whichever sorts first, which may not be the caller's.
+  const key = (name: string) => (process.platform === 'win32' ? name.toUpperCase() : name);
+  const replaced = new Set(Object.keys(env ?? {}).map(key));
+  const inherited = Object.entries(process.env).filter(([name]) => !replaced.has(key(name)));
+  return { ...Object.fromEntries(inherited), ...env };
 }
 
 /**
@@ -47,6 +77,7 @@ function isAbortSignal(value: unknown): value is AbortSignal {
  *         command: npm run build
  *         cwd: /path/to/project    # optional
  *         timeout: 300000           # optional, default 5 min
+ *         env: { NODE_ENV: test }   # optional, added to this process's own
  *
  * Without `cwd`, a shell task running in a source scope (see
  * `TaskContext.projectDir`) runs in the source's root; elsewhere it runs in the
@@ -64,10 +95,19 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
     if (this.options.signal !== undefined && !isAbortSignal(this.options.signal)) {
       throw new Error('ShellTask "signal" must be an AbortSignal');
     }
+    if (this.options.env !== undefined && !isEnvironment(this.options.env)) {
+      throw new Error('ShellTask "env" must be an object whose values are strings');
+    }
+    // A quoted "false" in YAML would otherwise count as true.
+    for (const name of ['inheritEnv', 'interactive'] as const) {
+      if (this.options[name] !== undefined && typeof this.options[name] !== 'boolean') {
+        throw new Error(`ShellTask "${name}" must be true or false`);
+      }
+    }
   }
 
   async execute(): Promise<TaskResult> {
-    const { command, timeout = 300_000, signal } = this.options;
+    const { command, timeout = 300_000, env, inheritEnv = true, interactive = false, signal } = this.options;
     // A task running in a source scope defaults to the source's root
     // (`projectDir`). Outside one the process cwd applies, as before sources,
     // even when a host context carries a `projectDir` of its own.
@@ -90,15 +130,18 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
       // did under execSync.
       const child = spawn(command, {
         cwd,
+        env: commandEnv(env, inheritEnv),
         shell: true,
-        stdio: ['ignore', 'pipe', 'pipe'],
+        stdio: interactive ? 'inherit' : ['ignore', 'pipe', 'pipe'],
         // A host with no console of its own (a daemon, a service) would otherwise
         // give every Windows shell step a visible console window. No-op elsewhere.
-        windowsHide: true,
+        windowsHide: !interactive,
         // A signal-bearing POSIX invocation gets its own process group so its
         // shell and ordinary descendants can be terminated together. Keep the
-        // legacy spawn behavior unchanged when no signal was supplied.
-        ...(signal && process.platform !== 'win32' ? { detached: true } : {}),
+        // legacy spawn behavior unchanged when no signal was supplied. An
+        // interactive command stays in this process's group, because one in a
+        // group of its own cannot read the terminal.
+        ...(signal && !interactive && process.platform !== 'win32' ? { detached: true } : {}),
       });
 
       let stdoutBuf = '';
@@ -319,7 +362,9 @@ export class ShellTask extends BaseTask<ShellTaskOptions> {
         settle({
           success: false,
           error: new Error(
-            `Shell command failed (exit ${code}): ${(data.stderr || data.stdout).trimEnd()}`,
+            interactive
+              ? `Shell command failed (exit ${code})`
+              : `Shell command failed (exit ${code}): ${(data.stderr || data.stdout).trimEnd()}`,
           ),
           data,
         });

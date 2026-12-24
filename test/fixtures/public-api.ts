@@ -84,7 +84,9 @@ import {
 
 const signal = new AbortController().signal;
 const rootOptions: RootShellTaskOptions = { command: 'echo root', signal };
-const taskOptions: TaskShellTaskOptions = { command: 'echo task', signal };
+const taskOptions: TaskShellTaskOptions = {
+  command: 'echo task', env: { A: '1' }, inheritEnv: false, interactive: true, signal,
+};
 const retryOn = (err: Error) => err.name === 'retryable';
 const rootAgentTaskOptions: RootAgentTaskOptions = { prompt: 'root', retryOn };
 const rootAgentPromptOptions: RootAgentPromptOptions = { prompt: 'root', retryOn };
