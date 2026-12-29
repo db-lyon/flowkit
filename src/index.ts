@@ -1,3 +1,6 @@
+export { createModelProvider, type ModelProviderOptions } from './providers/model.js';
+export { nextRound, type Decision } from './flow/next-round.js';
+
 // Config
 export { deepMerge } from './config/deep-merge.js';
 export {

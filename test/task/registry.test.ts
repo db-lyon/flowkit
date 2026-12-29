@@ -45,6 +45,20 @@ class ExplicitContextTask extends BaseTask {
 }
 
 describe('TaskRegistry', () => {
+  it('resolves only explicit registrations and aliases in a restricted registry', async () => {
+    const reg = new TaskRegistry({ registeredOnly: true })
+      .register('echo', Stub).registerClassPath('safe.Echo', Stub);
+    reg.useSources({ sources: { src: { root: process.cwd() } }, aliases: {
+      echoAlias: 'echo', unsafe: 'test.fixtures.dynamic-explicit-task',
+    } });
+    for (const name of ['echo', 'safe.Echo', 'echoAlias']) expect(await reg.resolve(name)).toBe(Stub);
+    for (const name of [
+      'test.fixtures.dynamic-explicit-task', 'unsafe', 'src:echo', 'src:run.sh',
+      'src:test/fixtures/dynamic-explicit-task.ts',
+    ]) await expect(reg.resolve(name)).rejects.toThrow('not registered');
+    expect(reg.fallbackFor('src:echo')).toBeUndefined();
+  });
+
   it('registers and resolves by name', async () => {
     const reg = new TaskRegistry();
     reg.register('my_task', Stub);

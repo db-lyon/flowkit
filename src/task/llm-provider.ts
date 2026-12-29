@@ -100,6 +100,8 @@ export interface LLMCompletionResponse {
 }
 
 export interface LLMProvider {
+  /** Shared cancellation or deadline. The runner observes it during retry delays. */
+  readonly signal?: AbortSignal;
   complete(req: LLMCompletionRequest): Promise<LLMCompletionResponse>;
 }
 

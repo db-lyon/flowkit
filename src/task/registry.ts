@@ -70,6 +70,8 @@ type SourceContextFor = (source: SourceAddress) => Record<string, unknown> | und
 const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({});
 
 export interface TaskRegistryOptions {
+  /** Resolve only registered names and class paths, including aliases to them. */
+  registeredOnly?: boolean;
   /**
    * The directory a dotted `class_path` is resolved against when it is not
    * registered. Usually the folder of the config file that names it. Defaults
@@ -108,14 +110,16 @@ export class TaskRegistry {
   private contextForSource: SourceContextFor | undefined;
   private scopeContextCache = new Map<string, Record<string, unknown>>();
   private hostFolder: string | undefined;
+  private readonly registeredOnly: boolean;
 
   constructor(options: TaskRegistryOptions = {}) {
+    this.registeredOnly = options.registeredOnly ?? false;
     this.baseDir = options.baseDir;
     this.hostFolder = options.hostDir;
     this.sourceMap = options.sources ?? {};
     this.aliasMap = options.aliases ?? {};
     this.candidatesFor = options.classPathCandidates;
-    useSourceImportHook(Object.values(this.sourceMap).map((s) => s.boundary ?? s.root));
+    if (!this.registeredOnly) useSourceImportHook(Object.values(this.sourceMap).map((s) => s.boundary ?? s.root));
   }
 
   /**
@@ -138,7 +142,7 @@ export class TaskRegistry {
     if (profile?.contextFor) this.contextForSource = profile.contextFor as SourceContextFor;
     this.dynamicCache.clear();
     this.scopeContextCache.clear();
-    useSourceImportHook(Object.values(loaded.sources).map((s) => s.boundary ?? s.root));
+    if (!this.registeredOnly) useSourceImportHook(Object.values(loaded.sources).map((s) => s.boundary ?? s.root));
     return this;
   }
 
@@ -210,6 +214,7 @@ export class TaskRegistry {
    * (`A:shell` → `shell`), or undefined when the name is not a fallback.
    */
   fallbackFor(name: string): string | undefined {
+    if (this.registeredOnly) return undefined;
     if (this.classPathMap.has(name) || this.nameMap.has(name)) return undefined;
     return fallbackOf(name, Object.keys(this.sourceMap), (n) => this.nameMap.has(n))?.task;
   }
@@ -276,6 +281,7 @@ export class TaskRegistry {
       if (target) return target;
     }
 
+    if (this.registeredOnly) throw new Error('Task is not registered.');
     const source = sourceScope(name, Object.keys(this.sourceMap));
     if (source) return this.resolveInSource(name, source);
 
