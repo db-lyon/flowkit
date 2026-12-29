@@ -1,13 +1,7 @@
 import { EngineConfigSchema, FlowRunner, TaskRegistry, type LLMProvider } from '../index.js'
 import { JSON_SCHEMA, load } from 'js-yaml'
 import { z } from 'zod'
-const name = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/).refine(n => !(n in Object.prototype) && n !== 'agent')
-const settings = z.strictObject({
-  mode: z.enum(['off', 'analyze', 'repair']).optional(),
-  diagnose: name.default('ci_diagnose'), propose: name.default('ci_propose'),
-  apply: z.enum(['artifact', 'commit']).default('artifact'),
-  max_attempts: z.int().min(1).max(3).default(2),
-})
+import { recoveryName as name, RecoverySettingsSchema as settings } from '../config/schema.js'
 const definition = z.strictObject({
   steps: z.record(z.string().regex(/^[1-6]$/), z.strictObject({ task: name })),
 })
