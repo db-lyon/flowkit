@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { recover, recoveryConfig, type RepairHost } from '../../src/recovery/index.js'
-import type { LLMProvider } from '../../src/index.js'
+import { EngineConfigSchema, findUnknownKeys, type LLMProvider } from '../../src/index.js'
 
 const evidence = [{ id: 'E1', test: 'test_counts.py::test_empty' }]
 const answer = { summary: 'An empty list broke the count.', evidence: ['E1'], next: 'propose' }
@@ -20,6 +20,12 @@ function host(verify?: RepairHost['verify']): RepairHost {
 }
 
 describe('recovery', () => {
+  it('accepts recovery in strict engine manifests and still catches typos', () => {
+    const config = { recovery: { mode: 'repair', apply: 'commit', max_attempts: 3 } }
+    expect(findUnknownKeys(EngineConfigSchema, config)).toEqual([])
+    expect(EngineConfigSchema.parse(config)).toMatchObject(config)
+    expect(EngineConfigSchema.safeParse({ recovery: { aply: 'commit' } }).success).toBe(false)
+  })
   it('requires explicit commit mode and bounds recovery attempts', () => {
     expect(recoveryConfig().apply).toBe('artifact')
     expect(recoveryConfig('recovery: { mode: repair, apply: commit, max_attempts: 3 }'))
