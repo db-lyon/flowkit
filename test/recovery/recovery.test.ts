@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { recover, recoveryConfig, type RepairHost } from '../../src/recovery/index.js'
 import type { LLMProvider } from '../../src/index.js'
 
@@ -20,6 +20,25 @@ function host(verify?: RepairHost['verify']): RepairHost {
 }
 
 describe('recovery', () => {
+  it('allows a proposal to take over a minute within the recovery deadline', async () => {
+    vi.useFakeTimers()
+    try {
+      let calls = 0
+      const provider: LLMProvider = {
+        async complete() {
+          if (++calls === 1) return { text: JSON.stringify(answer) }
+          await new Promise(resolve => setTimeout(resolve, 75_000))
+          return { text: JSON.stringify(candidate('fixed')) }
+        },
+      }
+      const result = expect(recover({ evidence, provider, repair: host(), timeoutMs: 120_000 }))
+        .resolves.toMatchObject({ outcome: 'unverified', requests: 2 })
+      await vi.advanceTimersByTimeAsync(76_000)
+      await result
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('runs multiple agents from a trusted manifest and passes the previous result', async () => {
     const config = recoveryConfig(`
 recovery: { diagnose: investigate }
