@@ -20,6 +20,13 @@ function host(verify?: RepairHost['verify']): RepairHost {
 }
 
 describe('recovery', () => {
+  it('requires explicit commit mode and bounds recovery attempts', () => {
+    expect(recoveryConfig().apply).toBe('artifact')
+    expect(recoveryConfig('recovery: { mode: repair, apply: commit, max_attempts: 3 }'))
+      .toMatchObject({ mode: 'repair', apply: 'commit', max_attempts: 3 })
+    expect(() => recoveryConfig('recovery: { apply: merge }')).toThrow()
+    expect(() => recoveryConfig('recovery: { max_attempts: 4 }')).toThrow()
+  })
   it('allows a proposal to take over a minute within the recovery deadline', async () => {
     vi.useFakeTimers()
     try {

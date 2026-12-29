@@ -5,7 +5,8 @@ const name = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/).refine(n => !(n i
 const settings = z.strictObject({
   mode: z.enum(['off', 'analyze', 'repair']).optional(),
   diagnose: name.default('ci_diagnose'), propose: name.default('ci_propose'),
-  max_attempts: z.int().min(1).max(2).default(2),
+  apply: z.enum(['artifact', 'commit']).default('artifact'),
+  max_attempts: z.int().min(1).max(3).default(2),
 })
 const definition = z.strictObject({
   steps: z.record(z.string().regex(/^[1-6]$/), z.strictObject({ task: name })),
