@@ -217,7 +217,12 @@ async function callWithRetry(
         { attempt: attempt + 1, nextDelayMs: delay },
         'LLM call failed; retrying',
       );
-      await sleep(delay, req.signal);
+      const wait = combineSignals([req.signal, provider.signal]);
+      try {
+        await sleep(delay, wait.signal);
+      } finally {
+        wait.cleanup();
+      }
     }
   }
   throw lastErr;
@@ -279,7 +284,7 @@ async function callProvider(
 }
 
 /** Combine abort signals and expose deterministic listener cleanup. */
-function combineSignals(signals: Array<AbortSignal | undefined>): {
+export function combineSignals(signals: Array<AbortSignal | undefined>): {
   signal: AbortSignal;
   cleanup: () => void;
 } {
