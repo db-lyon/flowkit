@@ -72,6 +72,20 @@ flows:
     expect(await recover({ evidence, provider, config })).toMatchObject({ outcome: 'diagnosed', requests: 2, next: 'escalate' })
     expect(calls[1]).toContain('An empty list')
   })
+  it('allows the last configured proposal beyond six requests and respects explicit provider budgets', async () => {
+    const config = recoveryConfig('recovery: { max_attempts: 8 }')
+    for (const maxRequests of [undefined, 4]) {
+      const failures = Array.from({ length: 8 }, (_, i) => String(i))
+      const { provider } = replies(answer, ...failures.map(candidate))
+      const repair = host(async data => {
+        if (data) failures.pop()
+        return failures.length ? { kind: 'failed', failures: [...failures] } : { kind: 'passed', checks: ['pytest'] }
+      })
+      const result = await recover({ evidence, config, provider, repair, ...(maxRequests && { maxRequests }) })
+      expect(result.requests).toBe(maxRequests ?? 9)
+      expect(result.outcome).toBe(maxRequests ? 'limit' : 'passed')
+    }
+  })
   it('keeps both rounds and uses independent pytest outcomes', async () => {
     const { provider, calls } = replies(answer, candidate('first'), candidate('second'))
     let i = 0
