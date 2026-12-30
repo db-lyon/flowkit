@@ -101,7 +101,7 @@ For automatic verification, implement `verify(proposal, signal)`. Flowkit first 
 | `{ kind: 'passed', checks: [...] }` | A candidate passes when the host reports at least one successful check. The host must enforce the entire required suite. |
 | `{ kind: 'blocked' }` | Recovery stops. Use this when the checks cannot run safely. |
 
-The default `recovery.max_attempts` is two. Set it to one for a single proposal. A repeated diff stops the loop before verification. If you run checks in separate jobs, use `nextRound(history, limits, evaluate)` from the root package to decide whether another attempt is allowed. Your host persists the results and supplies the remaining allowances.
+The default `recovery.max_attempts` is three. Set it to any positive safe integer, such as `1` for a single proposal or `4` for up to four. Each proposal consumes a model request. Allow enough requests for diagnosis, proposals and any review steps in both `recover` and `createModelProvider`. A repeated diff stops the loop before verification. If you run checks in separate jobs, use `nextRound(history, limits, evaluate)` from the root package to decide whether another attempt is allowed. Your host persists the results and supplies the remaining allowances.
 
 ## Replay a proposed preflight rule
 

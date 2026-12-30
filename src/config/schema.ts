@@ -349,7 +349,7 @@ export const RecoverySettingsSchema = z.strictObject({
   diagnose: recoveryName.default('ci_diagnose'),
   propose: recoveryName.default('ci_propose'),
   apply: z.enum(['artifact', 'commit']).default('artifact'),
-  max_attempts: z.int().min(1).max(3).default(2),
+  max_attempts: z.int().min(1).default(3),
 });
 
 /** Minimal config shape the engine requires. Consumers extend with their own sections. */
