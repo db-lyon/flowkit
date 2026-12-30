@@ -33,7 +33,7 @@ Flowkit sends the supplied evidence to the provider. Select and bound the fields
 
 For hosted models, choose `openai` or `anthropic`, supply `model` and `apiKey`, and omit `endpoint`. Compatible servers require HTTPS except on loopback. The adapters reject redirects and tool calls. They limit each request and response to 1 MiB. You can supply your own [LLMProvider](ai-agents.md) instead.
 
-All agents sharing one provider share its request allowance and deadline from construction. Attempts count even when transport fails or a response needs schema correction. Read `provider.requests` for the total. Each `recover` call also has its own limits, which default to six requests and twenty minutes. The first limit reached applies.
+All agents sharing one provider share its request allowance and deadline from construction. Attempts count even when transport fails or a response needs schema correction. Read `provider.requests` for the total. Each `recover` call defaults to twenty minutes and allows one request per diagnosis step and per proposal step across all configured attempts, with a minimum allowance of six requests. Pass `maxRequests` to set an independent limit. The first limit reached applies.
 
 ## Configure a review step
 
@@ -101,7 +101,7 @@ For automatic verification, implement `verify(proposal, signal)`. Flowkit first 
 | `{ kind: 'passed', checks: [...] }` | A candidate passes when the host reports at least one successful check. The host must enforce the entire required suite. |
 | `{ kind: 'blocked' }` | Recovery stops. Use this when the checks cannot run safely. |
 
-The default `recovery.max_attempts` is three. Set it to any positive safe integer, such as `1` for a single proposal or `4` for up to four. Each proposal consumes a model request. Allow enough requests for diagnosis, proposals and any review steps in both `recover` and `createModelProvider`. A repeated diff stops the loop before verification. If you run checks in separate jobs, use `nextRound(history, limits, evaluate)` from the root package to decide whether another attempt is allowed. Your host persists the results and supplies the remaining allowances.
+The default `recovery.max_attempts` is three. Set it to any positive safe integer, such as `1` for a single proposal or `4` for up to four. Each proposal consumes a model request. Pass `recoveryRequestBudget(config)` from `@db-lyon/flowkit/recovery` as `maxRequests` in `createModelProvider` to match the default allowance in `recover`. A repeated diff stops the loop before verification. If you run checks in separate jobs, use `nextRound(history, limits, evaluate)` from the root package to decide whether another attempt is allowed. Your host persists the results and supplies the remaining allowances.
 
 ## Replay a proposed preflight rule
 

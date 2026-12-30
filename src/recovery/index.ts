@@ -48,9 +48,15 @@ function progress(result: Verification, baseline: Verification) {
   return after.size < before.size && [...after].every(f => before.has(f)) ? 'progress' : 'stalled'
 }
 
+/** Allow one request per configured step, with the existing six-request minimum. */
+export function recoveryRequestBudget(config: ReturnType<typeof recoveryConfig>) {
+  const steps = config.diagnosis.length + config.proposal.length * config.max_attempts
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.max(6, steps))
+}
+
 /** One budget covers every flow, all agents and any structured-output corrections. */
 export async function recover(options: RecoveryOptions): Promise<RecoveryResult> {
-  const { config = recoveryConfig(), evidence, provider, maxRequests = 6, timeoutMs = 1200000 } = options
+  const { config = recoveryConfig(), evidence, provider, maxRequests = recoveryRequestBudget(config), timeoutMs = 1200000 } = options
   if (config.mode === 'off' || !evidence.length || new Set(evidence.map(item => item.id)).size !== evidence.length ||
     !Number.isSafeInteger(maxRequests) || maxRequests < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
     throw new Error('Recovery requires enabled settings, unique evidence and a positive budget.')
