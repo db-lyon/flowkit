@@ -31,7 +31,11 @@ describe('recovery', () => {
     expect(recoveryConfig('recovery: { mode: repair, apply: commit, max_attempts: 3 }'))
       .toMatchObject({ mode: 'repair', apply: 'commit', max_attempts: 3 })
     expect(() => recoveryConfig('recovery: { apply: merge }')).toThrow()
-    expect(() => recoveryConfig('recovery: { max_attempts: 4 }')).toThrow()
+    expect(recoveryConfig().max_attempts).toBe(3)
+    expect(recoveryConfig('recovery: { max_attempts: 1000000 }').max_attempts).toBe(1_000_000)
+    for (const value of [-1, 0, 1.5, 2 ** 53]) {
+      expect(() => recoveryConfig(`recovery: { max_attempts: ${value} }`)).toThrow()
+    }
   })
   it('allows a proposal to take over a minute within the recovery deadline', async () => {
     vi.useFakeTimers()
@@ -106,7 +110,7 @@ flows:
     expect(stub.calls).toHaveLength(2)
     expect((await recover({ evidence, ...replies(answer), maxRequests: 1, repair: host() })).outcome).toBe('limit')
   })
-  it.each(['recovery: { max_attempts: 999 }', 'recovery: { diagnose: typo }',
+  it.each(['recovery: { max_attempts: 0 }', 'recovery: { diagnose: typo }',
     'tasks: { diagnose: { class_path: Shell } }', 'agents: { diagnose: { system: Hi, tools: [{task: shell}] } }',
     'flows: { ci_diagnose: { steps: { 1: { task: shell } } } }'])('rejects unsafe settings %s', text => {
     expect(() => recoveryConfig(text)).toThrow()
