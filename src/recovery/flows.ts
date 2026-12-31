@@ -1,21 +1,27 @@
 import { EngineConfigSchema, FlowRunner, TaskRegistry, type LLMProvider } from '../index.js'
 import { JSON_SCHEMA, load } from 'js-yaml'
 import { z } from 'zod'
-import { recoveryName as name, RecoverySettingsSchema as settings } from '../config/schema.js'
+import { recoveryName as name, RecoverySettingsSchema as settings, scopedHeal } from '../config/schema.js'
 const definition = z.strictObject({
   steps: z.record(z.string().regex(/^[1-6]$/), z.strictObject({ task: name })),
 })
 const agent = z.strictObject({ system: z.string().trim().min(1).max(4000).refine(s => !s.includes('${')) })
 const section = z.record(z.string(), z.unknown()).default({})
-const manifest = z.object({ recovery: settings, flows: section, agents: section, tasks: section })
+const definitions = z.record(z.string(), z.looseObject(scopedHeal)).default({})
+const manifest = z.object({ heal: settings, recovery: z.never().optional(), flows: definitions, agents: section, tasks: definitions })
 
 export function recoveryConfig(text = '{}') {
   try {
     const raw = load(text, { schema: JSON_SCHEMA }) ?? {}
-    const config = manifest.parse({ recovery: {}, ...z.record(z.string(), z.unknown()).parse(raw) })
-    const { diagnose, propose } = config.recovery
+    const config = manifest.parse({ heal: {}, ...z.record(z.string(), z.unknown()).parse(raw) })
+    const { diagnose, propose, enabled, mode } = config.heal
     if (diagnose === propose) throw new Error()
-    return { ...config.recovery, diagnosis: resolve(config, diagnose, 'diagnose'), proposal: resolve(config, propose, 'propose') }
+    return {
+      ...config.heal,
+      mode: enabled === false ? undefined : mode ?? (enabled ? 'repair' as const : undefined),
+      diagnosis: resolve(config, diagnose, 'diagnose'),
+      proposal: resolve(config, propose, 'propose'),
+    }
   } catch {
     throw new Error('Check the recovery settings, agent instructions and flow steps in the trusted manifest.')
   }

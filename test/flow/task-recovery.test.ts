@@ -42,7 +42,7 @@ it('recovers the failed leaf after retries and continues from the same checkpoin
     flows: {
       outer: { steps: { 1: { task: 'prepare' }, 2: { flow: 'nested' }, 3: { task: 'finish' } } },
       nested: {
-        recovery: { model: 'local', max_attempts: 2 },
+        heal: { model: 'local', max_attempts: 2 },
         steps: { 1: { task: 'prepare' }, 2: { task: 'work', retries: 1, options: { source: '${steps.1.previous}' } } },
       },
     },
@@ -81,23 +81,61 @@ it('requires opt-in and respects opt-outs at every level', async () => {
   await runner.runTask('work');
   for (const source of ['outer', 'inner', 'work']) {
     const config = EngineConfigSchema.parse({
-      recovery: repair,
+      heal: repair,
       flows: {
-        outer: { steps: { 1: { flow: 'inner' } }, recovery: { enabled: source !== 'outer' } },
-        inner: { steps: { 1: { task: 'work' } }, recovery: source === 'inner' ? { mode: 'off' } : repair },
+        outer: { steps: { 1: { flow: 'inner' } }, heal: source === 'outer' ? { enabled: false } : undefined },
+        inner: { steps: { 1: { task: 'work' } }, heal: source === 'inner' ? { enabled: false } : undefined },
       },
-      tasks: { work: { class_path: 'Work', options: { name: 'work' }, recovery: { enabled: source !== 'work' } } },
+      tasks: { work: { class_path: 'Work', options: { name: 'work' }, heal: source === 'work' ? { enabled: false } : undefined } },
     });
-    const { runner } = sample(handler, config.recovery, { flows: config.flows, tasks: config.tasks });
+    const { runner } = sample(handler, config.heal, { flows: config.flows, tasks: config.tasks });
     expect((await runner.run({ flowName: 'outer' })).success).toBe(false);
   }
   expect(handler).not.toHaveBeenCalled();
 });
 
+it.each([
+  [{}, undefined],
+  [{ max_attempts: 1 }, undefined],
+  [{ enabled: true }, 'repair'],
+  [{ mode: 'analyze' }, 'analyze'],
+  [{ mode: 'repair' }, 'repair'],
+  [{ enabled: false, mode: 'repair' }, undefined],
+] as const)('resolves project settings %j without local settings', async (settings, expected) => {
+  const handler = vi.fn(async (_: TaskFailure) => 'stop' as const);
+  const { runner } = sample(handler, settings);
+  await runner.run({ flowName: 'inner' });
+  expect(handler.mock.calls[0]?.[0].settings.mode).toBe(expected);
+});
+
+it.each([
+  [undefined, undefined, 'analyze'],
+  [repair, undefined, 'repair'],
+  [{ enabled: false }, undefined, undefined],
+  [{ enabled: false }, { enabled: true }, 'analyze'],
+  [repair, { enabled: false }, undefined],
+  [{ enabled: false }, { mode: 'repair' }, 'repair'],
+  [repair, { mode: 'analyze' }, 'analyze'],
+] as const)('resolves task %j and host override %j after nested flow settings', async (task, override, mode) => {
+  const handler = vi.fn(async (_: TaskFailure) => 'stop' as const);
+  const { runner } = sample(handler, undefined, {
+    heal: { enabled: false, max_attempts: 2 },
+    flows: {
+      outer: { steps: { 1: { flow: 'inner' } }, heal: repair },
+      inner: { steps: { 1: { task: 'work' } }, heal: { mode: 'analyze', max_attempts: 8 } },
+    },
+    tasks: { work: { class_path: 'Work', options: { name: 'work' }, heal: task } },
+    recovery: { onFailure: handler, override },
+  });
+  await runner.run({ flowName: 'outer' });
+  expect(handler.mock.calls[0]?.[0].settings.mode).toBe(mode);
+  if (mode) expect(handler.mock.calls[0]![0].settings.max_attempts).toBe(2);
+});
+
 it('limits diagnosis to one call when the task can only analyze', async () => {
   const handler = vi.fn(async (_: TaskFailure) => 'retry' as const);
   const { runner, calls } = sample(handler, repair, {
-    tasks: { work: { class_path: 'Work', options: { name: 'work' }, recovery: { mode: 'analyze' } } },
+    tasks: { work: { class_path: 'Work', options: { name: 'work' }, heal: { mode: 'analyze' } } },
   });
   await runner.runTask('work');
   expect(handler.mock.calls[0]![0].settings.mode).toBe('analyze');
@@ -117,6 +155,7 @@ it('preserves the failure if the handler fails and does not recurse through the 
 it('does not recover explicitly stopped, cancelled, ignored or hook failures', async () => {
   const handler = vi.fn(async () => 'retry' as const);
   const { runner } = sample(handler, repair, {
+    recovery: { onFailure: handler, override: repair },
     flows: {
       outer: { steps: { 1: { flow: 'inner', ignore_failure: true }, 2: { task: 'work', ignore_failure: true } },
         finally: [{ task: 'work' }] },
@@ -159,7 +198,7 @@ it('keeps rollback for partial writes and limits the handler to analysis', async
 
 it('honors an explicit opt-out for offline recovery too', async () => {
   const complete = vi.fn();
-  await expect(recover({ config: recoveryConfig('recovery: {enabled: false}'), provider: { complete },
+  await expect(recover({ config: recoveryConfig('heal: {enabled: false}'), provider: { complete },
     evidence: [{ id: 'test' }] })).rejects.toThrow('enabled settings');
   expect(complete).not.toHaveBeenCalled();
 });

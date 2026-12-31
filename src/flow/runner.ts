@@ -563,7 +563,8 @@ export interface FlowRunnerConfig {
    */
   retry?: RetryDefaults;
   /** A manifest alone cannot execute repairs. The host must supply the handler. */
-  recovery?: TaskRecovery | (RecoverySettings & { onFailure?: undefined });
+  heal?: RecoverySettings;
+  recovery?: TaskRecovery;
 }
 
 /**
@@ -571,7 +572,7 @@ export interface FlowRunnerConfig {
  * children. Internal.
  */
 interface InvocationSite {
-  recovery?: RecoverySettings;
+  recovery?: RecoverySettings | false;
   resolvedOptions?: Record<string, unknown>;
   /** The invocation's step path (`2`, `2/1`); `''` for a direct `runTask`. */
   path: string;
@@ -590,7 +591,7 @@ interface ChildSink extends InvocationSite {
  * it. Internal: fixed at the start of a run and handed down to nested flows.
  */
 interface RunFrame {
-  recovery?: RecoverySettings;
+  recovery?: RecoverySettings | false;
   /** Composite child flows have their own selector scope but keep their parent path in diagnostics. */
   compositePath?: string;
   /** Path of the step that ran this flow (`''` at the root), e.g. `2` or `2/1`. */
@@ -618,6 +619,7 @@ export class FlowRunner {
   private strictStepReferences: boolean;
   private retryDefaults: RetryDefaults;
   private recovery?: TaskRecovery;
+  private projectHeal?: RecoverySettings;
   private runDepth = 0;
   /**
    * Reference scope outside any step: the host namespaces, no step results.
@@ -654,7 +656,8 @@ export class FlowRunner {
     this.optionsScope = config.optionsScope ?? 'flat';
     this.strictStepReferences = config.strictStepReferences ?? false;
     this.retryDefaults = config.retry ?? {};
-    if (config.recovery?.onFailure) this.recovery = config.recovery;
+    this.recovery = config.recovery;
+    this.projectHeal = config.recovery?.settings ?? config.heal;
     this.nestedAgentTaskFactory =
       config.nestedAgentTaskFactory ?? ((ctx, options) => new AgentTask(ctx, options));
 
@@ -1296,7 +1299,7 @@ export class FlowRunner {
   ): Promise<TaskResult> {
     site.resolvedOptions = options;
     const sink: ChildSink = { ...site, children: [], references };
-    if (executionPhase !== DEFAULT_EXECUTION_PHASE) sink.recovery = { enabled: false };
+    if (executionPhase !== DEFAULT_EXECUTION_PHASE) sink.recovery = false;
     const taskCtx = this.contextFor(references, executionPhase, sink);
     const finish = (result: TaskResult): TaskResult => {
       // A rollback record keeps the scope it was created in, so its task name
@@ -1869,7 +1872,7 @@ export class FlowRunner {
       pathPrefix: inheritedFrame?.pathPrefix ?? '',
       compositePath: inheritedFrame?.compositePath ?? composite?.path,
       scope: inheritedFrame?.scope ?? options.optionsScope ?? flow.options_scope ?? this.optionsScope,
-      recovery: recoveryScope(inheritedFrame?.recovery ?? composite?.recovery ?? this.recovery?.settings, flow.recovery),
+      recovery: recoveryScope(inheritedFrame?.recovery ?? composite?.recovery ?? this.projectHeal, flow.heal),
     };
     if (!inheritedFrame && frame.scope === 'step') {
       try {
@@ -2187,7 +2190,7 @@ export class FlowRunner {
               },
               childParentOptions,
               { ...frame, pathPrefix: this.stepPath(frame, planStep.stepNumber),
-                recovery: planStep.ignore_failure ? { enabled: false } : frame.recovery },
+                recovery: planStep.ignore_failure ? false : frame.recovery },
             ));
             nestedChecks = nestedResult.checks;
             if (nestedChecks) firedChecks.push(...nestedChecks);
@@ -2411,7 +2414,7 @@ export class FlowRunner {
           childParentOptions,
           // Hook flows are addressed by task name only; the phase keeps their
           // steps off every main-step path.
-          { ...frame, pathPrefix: `${frame.pathPrefix ? `${frame.pathPrefix}/` : ''}${hookStep.phase}`, recovery: { enabled: false } },
+          { ...frame, pathPrefix: `${frame.pathPrefix ? `${frame.pathPrefix}/` : ''}${hookStep.phase}`, recovery: false },
         ));
         if (nested.warnings) hookWarnings.push(...nested.warnings);
         if (!nested.success) {
@@ -2475,11 +2478,11 @@ export class FlowRunner {
   ): Promise<RetryOutcome<TaskResult>> {
     const host = this.recovery;
     const settings = step.phase || step.ignore_failure
-      ? { enabled: false }
-      : recoveryScope(site.recovery ?? host?.settings, this.tasks[this.canonical(step.name)]?.recovery);
+      ? false
+      : recoveryScope(site.recovery ?? this.projectHeal, this.tasks[this.canonical(step.name)]?.heal);
     site.recovery = settings;
     const outcome = await this.withRetry(step, () => execute(site), policy);
-    if (!host || outcome.retryStop) return outcome;
+    if (!host || !settings || outcome.retryStop) return outcome;
     const signal = policy.signal && this.ctx.signal
       ? AbortSignal.any([policy.signal, this.ctx.signal]) : policy.signal ?? this.ctx.signal;
     for (let attempt = 1; !outcome.result.success; attempt++) {

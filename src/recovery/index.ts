@@ -57,7 +57,7 @@ export function recoveryRequestBudget(config: ReturnType<typeof recoveryConfig>)
 /** One budget covers every flow, all agents and any structured-output corrections. */
 export async function recover(options: RecoveryOptions): Promise<RecoveryResult> {
   const { config = recoveryConfig(), evidence, provider, maxRequests = recoveryRequestBudget(config), timeoutMs = 1200000 } = options
-  if (config.enabled === false || config.mode === 'off' || !evidence.length || new Set(evidence.map(item => item.id)).size !== evidence.length ||
+  if (config.enabled === false || !evidence.length || new Set(evidence.map(item => item.id)).size !== evidence.length ||
     !Number.isSafeInteger(maxRequests) || maxRequests < 1 || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 2147483647) {
     throw new Error('Recovery requires enabled settings, unique evidence and a positive budget.')
   }
