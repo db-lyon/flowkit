@@ -4,6 +4,7 @@ import { cited, recoveryConfig, runRecoveryFlow, type Diagnosis } from './flows.
 
 export { recoveryConfig, type Diagnosis }
 export * from './replay.js'
+export * from './model.js'
 
 export type Verification =
   | { kind: 'passed', checks: string[] }

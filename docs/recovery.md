@@ -19,7 +19,24 @@ flows:
 
 Tasks inherit settings from their flow. Flows inherit from their parent flow or the project. The most specific `fix` and `fix_options.model` settings take precedence. A flow or task can lower an inherited `max_attempts` limit.
 
-When upgrading to Flowkit 0.29, replace the previous settings block with a boolean `fix` and move any advanced settings to `fix_options`. For diagnosis alone, leave fixes off and pass `recovery.override: { mode: 'analyze' }` to the runner for that run.
+### Model and commit settings
+
+```yaml
+fix:
+  enabled: true
+  commit:
+    instructions: Use Gitmoji and keep the subject under 72 characters.
+fix_options:
+  provider: openai-compatible
+  model: team-model
+  endpoint: https://models.example.org/v1
+```
+
+Pass the result of `recoveryConfig(text)` to `resolveRecoveryModel(project, overrides, defaults)`. Overrides take precedence. Changing providers discards the previous provider’s model and endpoint. Keep credentials outside the manifest and authorize the destination before sending data.
+
+After verification, call `draftCommitSubject({ provider, changes, instructions: project.commitInstructions })` with the facts the model may see. The default convention is Conventional Commits. Allow up to two additional requests for drafting. The host publishes the commit.
+
+For diagnosis alone, leave fixes off and pass `recovery.override: { mode: 'analyze' }` to the runner for that run.
 
 Supply `recovery.onFailure` to handle a failure after ordinary retries run out. The callback receives the error and resolved options. Remove secrets before sharing them with a model. Return `'retry'` only after verifying that the task can safely run again. When fixes are enabled, Flowkit retries that task and continues the flow on success. Return `'stop'` to keep the failure. Ignored failures, hook steps and cancelled tasks skip the callback.
 

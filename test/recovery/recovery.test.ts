@@ -28,7 +28,7 @@ describe('recovery', () => {
   })
   it.each([
     { recovery: { enabled: true } },
-    { fix: { enabled: true } },
+    { fix: { enabled: true, commit: { instructions: '' } } },
     { fix: 'true' },
     { fix_options: { enabled: true } },
     { fix_options: { mode: 'analyze' } },
