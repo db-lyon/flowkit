@@ -1,4 +1,5 @@
 export { FlowRunner, CheckFailedError } from './runner.js';
+export type { TaskFailure, TaskRecovery } from './task-recovery.js';
 export type {
   FlowRunOptions,
   FlowStepResult,

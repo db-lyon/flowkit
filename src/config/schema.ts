@@ -56,7 +56,16 @@ export const OutputSpecSchema = z.object({
 /** A task's declared outputs, keyed by `data` key. */
 export const OutputSpecsSchema = z.record(z.string(), OutputSpecSchema);
 
+const recoveryPolicy = z.strictObject({
+  enabled: z.boolean().optional(),
+  mode: z.enum(['off', 'analyze', 'repair']).optional(),
+  max_attempts: z.int().min(1).optional(),
+  model: z.string().trim().min(1).optional(),
+});
+export type RecoverySettings = z.infer<typeof recoveryPolicy>;
+
 export const TaskDefinitionSchema = z.object({
+  recovery: recoveryPolicy.optional(),
   /**
    * The task's implementation. Optional: an option-only entry (no class_path)
    * is a valid override that layers `options` onto a same-named base definition
@@ -181,6 +190,7 @@ export const FlowStepsSchema = z.record(
 );
 
 export const FlowDefinitionSchema = z.object({
+  recovery: recoveryPolicy.optional(),
   /**
    * Optional: a flow override (one that layers steps/hooks onto a same-named
    * base) need not restate the description. Tolerates an explicit null.
@@ -344,8 +354,7 @@ export const SourceNameSchema = z
   });
 
 export const recoveryName = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/).refine(n => !(n in Object.prototype) && n !== 'agent');
-export const RecoverySettingsSchema = z.strictObject({
-  mode: z.enum(['off', 'analyze', 'repair']).optional(),
+export const RecoverySettingsSchema = recoveryPolicy.extend({
   diagnose: recoveryName.default('ci_diagnose'),
   propose: recoveryName.default('ci_propose'),
   apply: z.enum(['artifact', 'commit']).default('artifact'),

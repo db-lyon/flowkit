@@ -1,4 +1,5 @@
 import { isStepKey } from '../config/schema.js';
+import { recoveryScope, requestReplay, type TaskRecovery } from './task-recovery.js';
 import type { Logger } from '../logger.js';
 import { noopLogger } from '../logger.js';
 import type {
@@ -7,6 +8,7 @@ import type {
   FlowStep,
   AgentDefinition,
   StepCheck,
+  RecoverySettings,
 } from '../config/schema.js';
 import type {
   TaskResult,
@@ -560,6 +562,8 @@ export interface FlowRunnerConfig {
    * `hooks.beforeRetry` and `context.signal` also shape every retry.
    */
   retry?: RetryDefaults;
+  /** A manifest alone cannot execute repairs. The host must supply the handler. */
+  recovery?: TaskRecovery | (RecoverySettings & { onFailure?: undefined });
 }
 
 /**
@@ -567,6 +571,8 @@ export interface FlowRunnerConfig {
  * children. Internal.
  */
 interface InvocationSite {
+  recovery?: RecoverySettings;
+  resolvedOptions?: Record<string, unknown>;
   /** The invocation's step path (`2`, `2/1`); `''` for a direct `runTask`. */
   path: string;
   /** An enclosing flow has rollback armed and will unwind child records itself. */
@@ -584,6 +590,9 @@ interface ChildSink extends InvocationSite {
  * it. Internal: fixed at the start of a run and handed down to nested flows.
  */
 interface RunFrame {
+  recovery?: RecoverySettings;
+  /** Composite child flows have their own selector scope but keep their parent path in diagnostics. */
+  compositePath?: string;
   /** Path of the step that ran this flow (`''` at the root), e.g. `2` or `2/1`. */
   pathPrefix: string;
   scope: OptionsScope;
@@ -608,6 +617,7 @@ export class FlowRunner {
   private optionsScope: OptionsScope;
   private strictStepReferences: boolean;
   private retryDefaults: RetryDefaults;
+  private recovery?: TaskRecovery;
   private runDepth = 0;
   /**
    * Reference scope outside any step: the host namespaces, no step results.
@@ -644,6 +654,7 @@ export class FlowRunner {
     this.optionsScope = config.optionsScope ?? 'flat';
     this.strictStepReferences = config.strictStepReferences ?? false;
     this.retryDefaults = config.retry ?? {};
+    if (config.recovery?.onFailure) this.recovery = config.recovery;
     this.nestedAgentTaskFactory =
       config.nestedAgentTaskFactory ?? ((ctx, options) => new AgentTask(ctx, options));
 
@@ -843,7 +854,7 @@ export class FlowRunner {
         try {
           const { result: nested, attempts, previousAttempts, retryStop } = await this.withRetry(planStep, () => this.runWith(
             { flowName: name, params: options, rollbackOwnedByAncestor: sink.rollbackOwned },
-            {},
+            {}, undefined, { path, recovery: sink.recovery },
           ), policy);
           record.attempts = attempts;
           if (previousAttempts) record.previousAttempts = previousAttempts;
@@ -864,7 +875,7 @@ export class FlowRunner {
       }
     } else {
       const refs = this.scopedFor(sink.references, name);
-      const { result, attempts, previousAttempts, retryStop } = await this.withRetry(planStep, async () => {
+      const { result, attempts, previousAttempts, retryStop } = await this.withTaskRecovery(planStep, async site => {
         let resolved: ResolvedTask;
         try {
           resolved = resolveTaskCall(name, this.tasks, options, refs);
@@ -877,9 +888,9 @@ export class FlowRunner {
           refs,
           DEFAULT_EXECUTION_PHASE,
           name,
-          { path, rollbackOwned: sink.rollbackOwned },
+          site,
         );
-      }, policy);
+      }, { path, rollbackOwned: sink.rollbackOwned, recovery: sink.recovery }, policy);
       record.result = result;
       record.attempts = attempts;
       if (previousAttempts) record.previousAttempts = previousAttempts;
@@ -1038,15 +1049,16 @@ export class FlowRunner {
       return record.result;
     }
 
-    if (retry) {
+    if (retry || this.recovery) {
       try {
-        const { result, attempts, previousAttempts, retryStop } = await this.withRetry(
+        const { result, attempts, previousAttempts, retryStop } = await this.withTaskRecovery(
           step,
-          () => this.runTaskOnce(taskName, options),
-          this.callPolicy(retry),
+          site => this.runTaskOnce(taskName, options, site),
+          { path: '', rollbackOwned: false },
+          this.callPolicy(retry ?? {}),
         );
-        record.result = { ...result, attempts, ...(retryStop ? { retryStop } : {}) };
-        record.attempts = attempts;
+        record.result = retry || attempts > 1 ? { ...result, attempts, ...(retryStop ? { retryStop } : {}) } : result;
+        if (retry || attempts > 1) record.attempts = attempts;
         if (previousAttempts) record.previousAttempts = previousAttempts;
         if (retryStop) record.retryStop = retryStop;
       } catch (err) {
@@ -1081,7 +1093,7 @@ export class FlowRunner {
     }
   }
 
-  private async runTaskOnce(taskName: string, options: Record<string, unknown>): Promise<TaskResult> {
+  private async runTaskOnce(taskName: string, options: Record<string, unknown>, site?: InvocationSite): Promise<TaskResult> {
     this.logger.info({ task: taskName }, `Running task ${taskName}`);
     // A direct invocation's `options` stand in for a step's configured options,
     // so they are interpolated here as a step's would be; `resolveTaskCall` then
@@ -1097,7 +1109,7 @@ export class FlowRunner {
     } catch (err) {
       return { success: false, error: err instanceof Error ? err : new Error(String(err)) };
     }
-    return this.executeTask(resolved.classPath, resolved.options, refs, DEFAULT_EXECUTION_PHASE, taskName);
+    return this.executeTask(resolved.classPath, resolved.options, refs, DEFAULT_EXECUTION_PHASE, taskName, site);
   }
 
   /**
@@ -1282,7 +1294,9 @@ export class FlowRunner {
     taskName?: string,
     site: InvocationSite = { path: '', rollbackOwned: false },
   ): Promise<TaskResult> {
+    site.resolvedOptions = options;
     const sink: ChildSink = { ...site, children: [], references };
+    if (executionPhase !== DEFAULT_EXECUTION_PHASE) sink.recovery = { enabled: false };
     const taskCtx = this.contextFor(references, executionPhase, sink);
     const finish = (result: TaskResult): TaskResult => {
       // A rollback record keeps the scope it was created in, so its task name
@@ -1318,6 +1332,7 @@ export class FlowRunner {
           return withWarnings({ success: false, error: err instanceof Error ? err : new Error(String(err)) }, deprecation);
         }
       }
+      site.resolvedOptions = finalOptions;
       const task = await this.registry.create(classPath, taskCtx, finalOptions);
       return finish(withWarnings(await task.run(), deprecation));
     } catch (err) {
@@ -1329,11 +1344,12 @@ export class FlowRunner {
     options: FlowRunOptions,
     parentOptions: ParentOptions,
     frame?: RunFrame,
+    composite?: Pick<InvocationSite, 'path' | 'recovery'>,
   ): Promise<FlowRunResult> {
     this.runDepth++;
     const isTopLevel = this.runDepth === 1;
     try {
-      return await this.executeFlow(options, isTopLevel, parentOptions, frame);
+      return await this.executeFlow(options, isTopLevel, parentOptions, frame, composite);
     } finally {
       this.runDepth--;
     }
@@ -1825,6 +1841,7 @@ export class FlowRunner {
     isTopLevel: boolean,
     parentOptions: ParentOptions,
     inheritedFrame?: RunFrame,
+    composite?: Pick<InvocationSite, 'path' | 'recovery'>,
   ): Promise<FlowRunResult> {
     const startTime = Date.now();
     const skipSet = this.skipSetOf(options.skip);
@@ -1848,9 +1865,11 @@ export class FlowRunner {
 
     // The flow a run starts on fixes how its params are addressed; nested
     // flows inherit that rather than reading their own `options_scope`.
-    const frame: RunFrame = inheritedFrame ?? {
-      pathPrefix: '',
-      scope: options.optionsScope ?? flow.options_scope ?? this.optionsScope,
+    const frame: RunFrame = {
+      pathPrefix: inheritedFrame?.pathPrefix ?? '',
+      compositePath: inheritedFrame?.compositePath ?? composite?.path,
+      scope: inheritedFrame?.scope ?? options.optionsScope ?? flow.options_scope ?? this.optionsScope,
+      recovery: recoveryScope(inheritedFrame?.recovery ?? composite?.recovery ?? this.recovery?.settings, flow.recovery),
     };
     if (!inheritedFrame && frame.scope === 'step') {
       try {
@@ -2131,8 +2150,9 @@ export class FlowRunner {
               parentOptions,
               undefined,
               {
-                path: this.stepPath(frame, planStep.stepNumber),
+                path: [frame.compositePath, this.stepPath(frame, planStep.stepNumber)].filter(Boolean).join('/'),
                 rollbackOwned: rollbackEnabled || ancestorOwnsRollback,
+                recovery: frame.recovery,
               },
             );
             stepResult = {
@@ -2166,7 +2186,8 @@ export class FlowRunner {
                 rollbackOwnedByAncestor: rollbackEnabled || ancestorOwnsRollback,
               },
               childParentOptions,
-              { ...frame, pathPrefix: this.stepPath(frame, planStep.stepNumber) },
+              { ...frame, pathPrefix: this.stepPath(frame, planStep.stepNumber),
+                recovery: planStep.ignore_failure ? { enabled: false } : frame.recovery },
             ));
             nestedChecks = nestedResult.checks;
             if (nestedChecks) firedChecks.push(...nestedChecks);
@@ -2390,7 +2411,7 @@ export class FlowRunner {
           childParentOptions,
           // Hook flows are addressed by task name only; the phase keeps their
           // steps off every main-step path.
-          { ...frame, pathPrefix: `${frame.pathPrefix ? `${frame.pathPrefix}/` : ''}${hookStep.phase}` },
+          { ...frame, pathPrefix: `${frame.pathPrefix ? `${frame.pathPrefix}/` : ''}${hookStep.phase}`, recovery: { enabled: false } },
         ));
         if (nested.warnings) hookWarnings.push(...nested.warnings);
         if (!nested.success) {
@@ -2439,9 +2460,48 @@ export class FlowRunner {
     errorCtx?: { error: Error; step?: string },
     site?: InvocationSite,
   ): Promise<RetryOutcome<TaskResult>> {
-    return this.withRetry(step, () =>
-      this.executeTaskStep(step, flowParams, completedSteps, parentOptions, errorCtx, site),
+    return this.withTaskRecovery(step, target =>
+      this.executeTaskStep(step, flowParams, completedSteps, parentOptions, errorCtx, target),
+      site ?? { path: '', rollbackOwned: false },
     );
+  }
+
+  /** Run ordinary retries first. Recovery can authorize one fresh invocation at a time. */
+  private async withTaskRecovery(
+    step: PlanStep,
+    execute: (site: InvocationSite) => Promise<TaskResult>,
+    site: InvocationSite,
+    policy = this.stepPolicy(step),
+  ): Promise<RetryOutcome<TaskResult>> {
+    const host = this.recovery;
+    const settings = step.phase || step.ignore_failure
+      ? { enabled: false }
+      : recoveryScope(site.recovery ?? host?.settings, this.tasks[this.canonical(step.name)]?.recovery);
+    site.recovery = settings;
+    const outcome = await this.withRetry(step, () => execute(site), policy);
+    if (!host || outcome.retryStop) return outcome;
+    const signal = policy.signal && this.ctx.signal
+      ? AbortSignal.any([policy.signal, this.ctx.signal]) : policy.signal ?? this.ctx.signal;
+    for (let attempt = 1; !outcome.result.success; attempt++) {
+      try {
+        const retry = await requestReplay(host, settings, {
+          task: step.name, classPath: this.taskDefOf(step.name).classPath,
+          path: site.path || '0', options: site.resolvedOptions ?? step.options ?? {}, attempt, signal,
+        }, outcome.result);
+        if (!retry || signal?.aborted) break;
+      } catch {
+        this.logger.warn({ task: step.name, attempt }, 'Recovery failed. Keeping the task failure.');
+        break;
+      }
+      (outcome.previousAttempts ??= []).push({
+        stepNumber: step.stepNumber, name: step.name, type: 'task', skipped: false,
+        duration: outcome.result.duration ?? 0, result: outcome.result,
+      });
+      outcome.attempts++;
+      site.resolvedOptions = undefined;
+      outcome.result = await execute(site);
+    }
+    return outcome;
   }
 
   /** A step's policy: its own `retries`, `retryDelay` and `retryOn` over the runner's defaults. */
