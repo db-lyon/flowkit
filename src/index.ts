@@ -23,6 +23,7 @@ export {
   SourceNameSchema,
   SOURCE_RELEASES,
   EngineConfigSchema,
+  RecoverySettingsSchema,
 } from './config/schema.js';
 export type {
   TaskOptions,
@@ -39,6 +40,7 @@ export type {
   AgentDefinition,
   SourceDefinition,
   EngineConfig,
+  RecoverySettings,
 } from './config/schema.js';
 export { loadConfig, loadRawYaml, findConfigFile } from './config/loader.js';
 export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './config/sources.js';
@@ -136,6 +138,7 @@ export type {
 
 // Flow
 export { FlowRunner, CheckFailedError } from './flow/runner.js';
+export type { TaskFailure, TaskRecovery } from './flow/task-recovery.js';
 export type {
   FlowRunOptions,
   FlowStepResult,

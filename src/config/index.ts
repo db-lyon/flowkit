@@ -20,6 +20,7 @@ export {
   SourceNameSchema,
   SOURCE_RELEASES,
   EngineConfigSchema,
+  RecoverySettingsSchema,
 } from './schema.js';
 
 export type {
@@ -37,6 +38,7 @@ export type {
   AgentDefinition,
   SourceDefinition,
   EngineConfig,
+  RecoverySettings,
 } from './schema.js';
 export { loadSources, splitSourceName, SOURCE_SEPARATOR } from './sources.js';
 export type {
