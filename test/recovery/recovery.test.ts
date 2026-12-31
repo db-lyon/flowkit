@@ -20,21 +20,38 @@ function host(verify?: RepairHost['verify']): RepairHost {
 }
 
 describe('recovery', () => {
-  it('accepts recovery in strict engine manifests and still catches typos', () => {
-    const config = { recovery: { mode: 'repair', apply: 'commit', max_attempts: 3 } }
+  it('accepts heal in strict engine manifests and still catches typos', () => {
+    const config = { heal: { mode: 'repair', apply: 'commit', max_attempts: 3 } }
     expect(findUnknownKeys(EngineConfigSchema, config)).toEqual([])
     expect(EngineConfigSchema.parse(config)).toMatchObject(config)
-    expect(EngineConfigSchema.safeParse({ recovery: { aply: 'commit' } }).success).toBe(false)
+    expect(EngineConfigSchema.safeParse({ heal: { aply: 'commit' } }).success).toBe(false)
+  })
+  it.each([
+    { recovery: { enabled: true } },
+    { flows: { check: { steps: {}, recovery: {} } } },
+    { tasks: { check: { recovery: {} } } },
+    { heal: { mode: 'off' } },
+    { tasks: { check: { heal: { mode: 'off' } } } },
+    { flows: { check: { steps: {}, heal: { mode: 'off' } } } },
+  ])('rejects legacy settings in both manifest readers: %j', input => {
+    expect(EngineConfigSchema.safeParse(input).success).toBe(false)
+    expect(() => recoveryConfig(JSON.stringify(input))).toThrow()
+  })
+  it('requires opt-in and clears repair authorization when disabled', () => {
+    expect(recoveryConfig().mode).toBeUndefined()
+    expect(recoveryConfig('heal: {}').mode).toBeUndefined()
+    expect(recoveryConfig('heal: { enabled: true }').mode).toBe('repair')
+    expect(recoveryConfig('heal: { enabled: false, mode: repair, apply: commit }').mode).toBeUndefined()
   })
   it('requires explicit commit mode and bounds recovery attempts', () => {
     expect(recoveryConfig().apply).toBe('artifact')
-    expect(recoveryConfig('recovery: { mode: repair, apply: commit, max_attempts: 3 }'))
+    expect(recoveryConfig('heal: { mode: repair, apply: commit, max_attempts: 3 }'))
       .toMatchObject({ mode: 'repair', apply: 'commit', max_attempts: 3 })
-    expect(() => recoveryConfig('recovery: { apply: merge }')).toThrow()
+    expect(() => recoveryConfig('heal: { apply: merge }')).toThrow()
     expect(recoveryConfig().max_attempts).toBe(3)
-    expect(recoveryConfig('recovery: { max_attempts: 1000000 }').max_attempts).toBe(1_000_000)
+    expect(recoveryConfig('heal: { max_attempts: 1000000 }').max_attempts).toBe(1_000_000)
     for (const value of [-1, 0, 1.5, 2 ** 53]) {
-      expect(() => recoveryConfig(`recovery: { max_attempts: ${value} }`)).toThrow()
+      expect(() => recoveryConfig(`heal: { max_attempts: ${value} }`)).toThrow()
     }
   })
   it('allows a proposal to take over a minute within the recovery deadline', async () => {
@@ -58,7 +75,7 @@ describe('recovery', () => {
   })
   it('runs multiple agents from a trusted manifest and passes the previous result', async () => {
     const config = recoveryConfig(`
-recovery: { diagnose: investigate }
+heal: { diagnose: investigate }
 agents:
   specialist: { system: Diagnose pytest failures. }
   reviewer: { system: Check the proposed reason. }
@@ -73,7 +90,7 @@ flows:
     expect(calls[1]).toContain('An empty list')
   })
   it('allows the last configured proposal beyond six requests and respects explicit provider budgets', async () => {
-    const config = recoveryConfig('recovery: { max_attempts: 8 }')
+    const config = recoveryConfig('heal: { max_attempts: 8 }')
     for (const maxRequests of [undefined, 4]) {
       const failures = Array.from({ length: 8 }, (_, i) => String(i))
       const { provider } = replies(answer, ...failures.map(candidate))
@@ -124,7 +141,7 @@ flows:
     expect(stub.calls).toHaveLength(2)
     expect((await recover({ evidence, ...replies(answer), maxRequests: 1, repair: host() })).outcome).toBe('limit')
   })
-  it.each(['recovery: { max_attempts: 0 }', 'recovery: { diagnose: typo }',
+  it.each(['heal: { max_attempts: 0 }', 'heal: { diagnose: typo }',
     'tasks: { diagnose: { class_path: Shell } }', 'agents: { diagnose: { system: Hi, tools: [{task: shell}] } }',
     'flows: { ci_diagnose: { steps: { 1: { task: shell } } } }'])('rejects unsafe settings %s', text => {
     expect(() => recoveryConfig(text)).toThrow()

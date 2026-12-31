@@ -58,14 +58,20 @@ export const OutputSpecsSchema = z.record(z.string(), OutputSpecSchema);
 
 const recoveryPolicy = z.strictObject({
   enabled: z.boolean().optional(),
-  mode: z.enum(['off', 'analyze', 'repair']).optional(),
+  mode: z.enum(['analyze', 'repair']).optional(),
   max_attempts: z.int().min(1).optional(),
   model: z.string().trim().min(1).optional(),
 });
 export type RecoverySettings = z.infer<typeof recoveryPolicy>;
 
+// These schemas normally strip unknown keys. Reject obsolete settings before they can be ignored.
+export const scopedHeal = {
+  heal: recoveryPolicy.optional(),
+  recovery: z.never().optional(),
+};
+
 export const TaskDefinitionSchema = z.object({
-  recovery: recoveryPolicy.optional(),
+  ...scopedHeal,
   /**
    * The task's implementation. Optional: an option-only entry (no class_path)
    * is a valid override that layers `options` onto a same-named base definition
@@ -190,7 +196,7 @@ export const FlowStepsSchema = z.record(
 );
 
 export const FlowDefinitionSchema = z.object({
-  recovery: recoveryPolicy.optional(),
+  ...scopedHeal,
   /**
    * Optional: a flow override (one that layers steps/hooks onto a same-named
    * base) need not restate the description. Tolerates an explicit null.
@@ -363,7 +369,8 @@ export const RecoverySettingsSchema = recoveryPolicy.extend({
 
 /** Minimal config shape the engine requires. Consumers extend with their own sections. */
 export const EngineConfigSchema = z.object({
-  recovery: RecoverySettingsSchema.optional(),
+  heal: RecoverySettingsSchema.optional(),
+  recovery: z.never().optional(),
   tasks: z.record(z.string(), TaskDefinitionSchema).default({}),
   flows: z.record(z.string(), FlowDefinitionSchema).default({}),
   agents: z.record(z.string(), AgentDefinitionSchema).default({}),
