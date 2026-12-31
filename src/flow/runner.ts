@@ -563,7 +563,8 @@ export interface FlowRunnerConfig {
    */
   retry?: RetryDefaults;
   /** A manifest alone cannot execute repairs. The host must supply the handler. */
-  heal?: RecoverySettings;
+  fix?: boolean;
+  fix_options?: Pick<RecoverySettings, 'max_attempts' | 'model'>;
   recovery?: TaskRecovery;
 }
 
@@ -619,7 +620,7 @@ export class FlowRunner {
   private strictStepReferences: boolean;
   private retryDefaults: RetryDefaults;
   private recovery?: TaskRecovery;
-  private projectHeal?: RecoverySettings;
+  private projectFix: RecoverySettings;
   private runDepth = 0;
   /**
    * Reference scope outside any step: the host namespaces, no step results.
@@ -657,7 +658,7 @@ export class FlowRunner {
     this.strictStepReferences = config.strictStepReferences ?? false;
     this.retryDefaults = config.retry ?? {};
     this.recovery = config.recovery;
-    this.projectHeal = config.recovery?.settings ?? config.heal;
+    this.projectFix = config.recovery?.settings ?? { ...config.fix_options, enabled: config.fix };
     this.nestedAgentTaskFactory =
       config.nestedAgentTaskFactory ?? ((ctx, options) => new AgentTask(ctx, options));
 
@@ -1872,7 +1873,8 @@ export class FlowRunner {
       pathPrefix: inheritedFrame?.pathPrefix ?? '',
       compositePath: inheritedFrame?.compositePath ?? composite?.path,
       scope: inheritedFrame?.scope ?? options.optionsScope ?? flow.options_scope ?? this.optionsScope,
-      recovery: recoveryScope(inheritedFrame?.recovery ?? composite?.recovery ?? this.projectHeal, flow.heal),
+      recovery: recoveryScope(inheritedFrame?.recovery ?? composite?.recovery ?? this.projectFix,
+        { ...flow.fix_options, enabled: flow.fix }),
     };
     if (!inheritedFrame && frame.scope === 'step') {
       try {
@@ -2477,9 +2479,10 @@ export class FlowRunner {
     policy = this.stepPolicy(step),
   ): Promise<RetryOutcome<TaskResult>> {
     const host = this.recovery;
+    const task = this.tasks[this.canonical(step.name)];
     const settings = step.phase || step.ignore_failure
       ? false
-      : recoveryScope(site.recovery ?? this.projectHeal, this.tasks[this.canonical(step.name)]?.heal);
+      : recoveryScope(site.recovery ?? this.projectFix, { ...task?.fix_options, enabled: task?.fix });
     site.recovery = settings;
     const outcome = await this.withRetry(step, () => execute(site), policy);
     if (!host || !settings || outcome.retryStop) return outcome;

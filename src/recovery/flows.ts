@@ -1,24 +1,29 @@
 import { EngineConfigSchema, FlowRunner, TaskRegistry, type LLMProvider } from '../index.js'
 import { JSON_SCHEMA, load } from 'js-yaml'
 import { z } from 'zod'
-import { recoveryName as name, RecoverySettingsSchema as settings, scopedHeal } from '../config/schema.js'
+import { recoveryName as name, RecoverySettingsSchema as settings, scopedFix, type RecoverySettings } from '../config/schema.js'
 const definition = z.strictObject({
   steps: z.record(z.string().regex(/^[1-6]$/), z.strictObject({ task: name })),
 })
 const agent = z.strictObject({ system: z.string().trim().min(1).max(4000).refine(s => !s.includes('${')) })
 const section = z.record(z.string(), z.unknown()).default({})
-const definitions = z.record(z.string(), z.looseObject(scopedHeal)).default({})
-const manifest = z.object({ heal: settings, recovery: z.never().optional(), flows: definitions, agents: section, tasks: definitions })
+const definitions = z.record(z.string(), z.looseObject(scopedFix)).default({})
+const manifest = z.object({ ...scopedFix, fix_options: settings, flows: definitions, agents: section, tasks: definitions })
+
+function fixMode(fix?: boolean): RecoverySettings['mode'] {
+  return fix ? 'repair' : undefined
+}
 
 export function recoveryConfig(text = '{}') {
   try {
     const raw = load(text, { schema: JSON_SCHEMA }) ?? {}
-    const config = manifest.parse({ heal: {}, ...z.record(z.string(), z.unknown()).parse(raw) })
-    const { diagnose, propose, enabled, mode } = config.heal
+    const config = manifest.parse({ fix_options: {}, ...z.record(z.string(), z.unknown()).parse(raw) })
+    const { diagnose, propose } = config.fix_options
     if (diagnose === propose) throw new Error()
     return {
-      ...config.heal,
-      mode: enabled === false ? undefined : mode ?? (enabled ? 'repair' as const : undefined),
+      ...config.fix_options,
+      enabled: config.fix,
+      mode: fixMode(config.fix),
       diagnosis: resolve(config, diagnose, 'diagnose'),
       proposal: resolve(config, propose, 'propose'),
     }
