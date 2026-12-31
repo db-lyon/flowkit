@@ -363,7 +363,14 @@ export const SourceNameSchema = z
   });
 
 export const recoveryName = z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,63}$/).refine(n => !(n in Object.prototype) && n !== 'agent');
+export const projectFix = z.union([z.boolean(), z.strictObject({
+  enabled: z.boolean(),
+  commit: z.strictObject({ instructions: z.string().trim().min(1).max(4000) }).optional(),
+})]).optional();
+export const recoveryProviderName = z.enum(['local', 'openai', 'anthropic', 'openai-compatible']);
 export const RecoverySettingsSchema = fixOptions.extend({
+  provider: recoveryProviderName.optional(),
+  endpoint: z.string().trim().min(1).optional(),
   diagnose: recoveryName.default('ci_diagnose'),
   propose: recoveryName.default('ci_propose'),
   apply: z.enum(['artifact', 'commit']).default('artifact'),
@@ -373,6 +380,7 @@ export const RecoverySettingsSchema = fixOptions.extend({
 /** Minimal config shape the engine requires. Consumers extend with their own sections. */
 export const EngineConfigSchema = z.object({
   ...scopedFix,
+  fix: projectFix.transform(value => typeof value === 'object' ? value.enabled : value),
   fix_options: RecoverySettingsSchema.optional(),
   tasks: z.record(z.string(), TaskDefinitionSchema).default({}),
   flows: z.record(z.string(), FlowDefinitionSchema).default({}),
