@@ -82,6 +82,10 @@ export function readDiscovery(file: string): DiscoveryRecord | null {
 }
 
 export function writeDiscovery<T extends { pid: number; port: number; token: string }>(file: string, record: T): void {
+  writePrivateRecord(file, record)
+}
+
+export function writePrivateRecord(file: string, record: object): void {
   fs.mkdirSync(dirname(file), { recursive: true, mode: 0o700 })
   const tmp = file + '.' + randomBytes(16).toString('hex') + '.tmp'
   fs.writeFileSync(tmp, JSON.stringify(record, null, 2), { mode: 0o600, flag: 'wx' })

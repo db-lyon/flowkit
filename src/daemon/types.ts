@@ -1,8 +1,10 @@
 import type { ClientCallbacks, InvocationCallbacks } from './rpc.js'
+import type { AccessEffect } from './authority.js'
 export type RunState = 'running' | 'waiting' | 'cancelling' | 'cancelled' | 'succeeded' | 'failed' | 'interrupted'
 export type Decision = 'retry' | 'stop'
 
 export interface RunSnapshot {
+  actor?: string
   id: string
   state: RunState
   createdAt: string
@@ -21,6 +23,10 @@ export interface RunEvent {
 
 /** Only publish details safe for all clients of this worktree and its local history. */
 export interface RunContext {
+  binding?: string
+  actor?: string
+  /** Recheck the live identity before a sensitive effect. */
+  assertActive?(): void
   id: string
   signal: AbortSignal
   fail(): void
@@ -36,6 +42,8 @@ interface Project {
 }
 
 export interface DaemonOptions extends Project {
+  /** Opt into delegated sessions. Unclassified host operations remain owner-only. */
+  access?(method: 'inspect' | 'start' | 'invoke', input: unknown): Promise<AccessRequest> | AccessRequest
   execute(input: unknown, ctx: RunContext): Promise<void>
   /** An already accepted idempotency key returns its original run, including after a restart. */
   lookup?(input: unknown): Promise<string | undefined>
@@ -47,12 +55,14 @@ export interface DaemonOptions extends Project {
 }
 
 export interface ConnectOptions extends Project {
+  sessionToken?: string
   launch?: { command: string; args: string[] }
   replaceIdle?: boolean
   startupMs?: number
 }
 
 export interface DaemonClient {
+  authority<T = unknown>(command: unknown): Promise<T>
   inspect<T>(input: unknown): Promise<T>
   invoke<T>(input: unknown, callbacks?: ClientCallbacks, signal?: AbortSignal): Promise<T>
   start(input: unknown): Promise<RunSnapshot>
@@ -68,4 +78,11 @@ export interface DaemonClient {
 
 export class DaemonError extends Error {
   constructor(message: string, readonly status = 409) { super(message) }
+}
+
+export interface AccessRequest {
+  effect: AccessEffect
+  operation: string
+  /** Include resolved target, policy and content revisions when relevant. */
+  binding?: string
 }

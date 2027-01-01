@@ -36,7 +36,7 @@ const invalid = () => new DaemonError('Invalid invocation message.', 400)
 
 // Tag every container, so plain user data cannot be confused with a typed value.
 // Never load a constructor by name or transfer executable values.
-function encode(value: unknown, depth = 0): unknown {
+export function encode(value: unknown, depth = 0): unknown {
   if (depth > 128) throw new DaemonError('Invocation value is cyclic or too deeply nested.', 400)
   if (value === undefined) return ['undefined']
   if (typeof value === 'bigint') return ['bigint', String(value)]

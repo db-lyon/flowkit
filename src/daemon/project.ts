@@ -1,3 +1,4 @@
+import { Admission } from './admission.js'
 import { serveEvents, streamEvents } from './stream.js'
 import { serveInvocation, invokeRemote, withInvocationSignal } from './rpc.js'
 import { createConnection } from 'node:net'
@@ -72,6 +73,8 @@ export async function startProjectDaemon(options: DaemonOptions) {
   if (!tryTakeStartLock(lock)) throw new DaemonError('A project daemon is starting.')
   try {
     if ((await live(file))) throw new DaemonError('A project daemon already owns this worktree.')
+    const sessions = options.access && new Admission(dir, options)
+    const endpoint = join(dir, 'sessions.json')
     const runs = new ProjectRuns(dir, options)
     const lifecycle = new AbortController()
     const token = newToken()
@@ -88,37 +91,63 @@ export async function startProjectDaemon(options: DaemonOptions) {
     }
 
     async function handle(req: IncomingMessage, res: ServerResponse) {
-      if (req.headers.origin !== undefined || req.headers.host !== '127.0.0.1:' + listener.port ||
-          !tokensMatch(req.headers.authorization, 'Bearer ' + token)) throw new DaemonError('Forbidden.', 403)
+      if (req.headers.origin !== undefined || req.headers.host !== '127.0.0.1:' + listener.port) throw new DaemonError('Forbidden.', 403)
+      const actor = tokensMatch(req.headers.authorization, 'Bearer ' + token) ? 'owner' : sessions?.authenticate(req.headers.authorization)
+      if (!actor) throw new DaemonError('Forbidden.', 403)
       if (req.method === 'GET' && req.url?.split('?')[0] === '/v1/events') {
         if (closing) throw new DaemonError('Daemon is stopping.')
         reset()
-        return serveEvents(req, res, runs, lifecycle.signal)
+        sessions?.check(actor, 'stream')
+        if (actor === 'owner') return serveEvents(req, res, runs, lifecycle.signal)
+        const stop = new AbortController()
+        const cleanup = sessions?.follow(actor, () => stop.abort())
+        if (cleanup) res.once('close', cleanup)
+        return serveEvents(req, res, runs, AbortSignal.any([stop.signal, lifecycle.signal]))
       }
       if (req.url === '/v1/invoke') {
         return serveInvocation(req, res, async (input, callbacks, signal, version) => {
           if (closing || !options.invoke || version !== options.version) throw new DaemonError('Incompatible or stopping daemon.')
           reset()
-          return runs.invoke(ctx => options.invoke!(input, ctx, withInvocationSignal(callbacks, ctx.signal)), signal)
+          if (!sessions) return runs.invoke(ctx => options.invoke!(input, ctx, withInvocationSignal(callbacks, ctx.signal)), signal)
+          const binding = await sessions.admit(actor, 'invoke', input)
+          if (closing) throw new DaemonError('Daemon is stopping.')
+          return runs.invoke(ctx => sessions.run(actor, ctx, () => runs.cancel(ctx.id),
+            live => options.invoke!(input, { ...live, binding }, withInvocationSignal(callbacks, live.signal))), signal, actor)
         })
       }
       const { method, args, version } = await readRequest(req)
       if (closing) throw new DaemonError('Daemon is stopping.')
       reset()
       const [id, request, decision] = args
+      if (method === 'authority') {
+        if (!sessions) throw new DaemonError('Sessions are unavailable.', 404)
+        return sessions.manage(actor, id)
+      }
+      if (method !== 'start' && method !== 'inspect') {
+        const read = ['hello', 'get', 'list', 'events'].includes(method)
+        sessions?.check(actor, read || ['cancel', 'decide', 'shutdown'].includes(method) ? method : 'unknown', !read)
+      }
       switch (method) {
         case 'hello': return { key, protocol, version: options.version }
         case 'inspect':
           if (!options.inspect || version !== options.version) throw new DaemonError('Incompatible daemon.')
-          return options.inspect(id)
+          await sessions?.admit(actor, 'inspect', id)
+          const value = await options.inspect(id)
+          sessions?.assert(actor)
+          return value
         case 'start':
           if (version !== options.version) throw new DaemonError('Daemon version changed. Stop it after active work finishes.')
+          const binding = await sessions?.admit(actor, 'start', id)
+          if (closing) throw new DaemonError('Daemon is stopping.')
           if (options.lookup) {
             const prior = await options.lookup(id)
             if (closing) throw new DaemonError('Daemon is stopping.')
+            sessions?.assert(actor)
             if (prior) return runs.get(prior)
           }
-          return runs.start(id)
+          if (!sessions) return runs.start(id)
+          return runs.start(id, (input, ctx) => sessions.run(actor, ctx, () => runs.cancel(ctx.id),
+            live => options.execute(input, { ...live, binding })), actor)
         case 'get': return runs.get(id)
         case 'list': return runs.list()
         case 'events': return runs.events(id, request ?? 0)
@@ -146,6 +175,7 @@ export async function startProjectDaemon(options: DaemonOptions) {
         lifecycle.abort()
         await runs.close()
         removeDiscovery(file)
+        if (sessions) removeDiscovery(endpoint)
         await listener.close()
       } finally {
         finish()
@@ -153,6 +183,7 @@ export async function startProjectDaemon(options: DaemonOptions) {
     }
     try {
       options.initialize?.(dir, lifecycle.signal)
+      if (sessions) writeDiscovery(endpoint, { pid: process.pid, port: listener.port, token: 'session', key, protocol, version: options.version })
       writeDiscovery(file, { pid: process.pid, port: listener.port, token, key, protocol, version: options.version })
     } catch (error) {
       lifecycle.abort()
@@ -183,6 +214,7 @@ function client(record: DiscoveryRecord, version: string) {
   }
   const api: DaemonClient = {
     invoke: (input, callbacks, signal) => invokeRemote(record, input, callbacks, signal, version),
+    authority: command => call('authority', command),
     inspect: input => call('inspect', input),
     start: input => call('start', input),
     list: () => call('list'),
@@ -198,6 +230,17 @@ function client(record: DiscoveryRecord, version: string) {
 
 export async function connectProjectDaemon(options: ConnectOptions): Promise<DaemonClient> {
   const { root, file, key, dir } = location(options)
+  if (options.sessionToken !== undefined) {
+    if (!/^[0-9a-f]{64}$/.test(options.sessionToken)) throw new DaemonError('Invalid session credential.', 403)
+    const record = await live(join(dir, 'sessions.json'))
+    if (!record || record.token !== 'session' || record.key !== key || record.protocol !== protocol || typeof record.version !== 'string')
+      throw new DaemonError('No session endpoint. The owner must start the project daemon.', 404)
+    const session = client({ ...record, token: 'session.' + options.sessionToken }, record.version)
+    const hello = await session.hello()
+    if (hello.key !== key || hello.protocol !== protocol || hello.version !== record.version)
+      throw new DaemonError('Incompatible session endpoint.')
+    return session.api
+  }
   const deadline = Date.now() + (options.startupMs ?? 20000)
   let launched = false
   let failed = false

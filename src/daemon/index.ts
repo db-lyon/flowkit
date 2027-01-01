@@ -1,4 +1,5 @@
 export * from './transport.js'
+export * from './authority.js'
 export * from './types.js'
 export * from './project.js'
 export * from './services.js'
