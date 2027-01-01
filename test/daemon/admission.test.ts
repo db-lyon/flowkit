@@ -10,6 +10,7 @@ it('enforces client identity on every transport, preserves pending consent and c
   let revision = 'a'
   const options: DaemonOptions = {
     root, directory, version: 'test',
+    resources: () => ['workspace'],
     access: method => method === 'inspect' ? { effect: 'plan', operation: 'preview' }
       : { effect: 'execute', operation: method, binding: revision },
     async inspect() { return 'safe plan' },
@@ -23,7 +24,7 @@ it('enforces client identity on every transport, preserves pending consent and c
   let daemon = await startProjectDaemon(options)
   const connect = (sessionToken?: string) => connectProjectDaemon({ ...options, sessionToken })
   const issue = (client: DaemonClient, mode: string) =>
-    client.authority<{ id: string; token: string }>({ kind: 'issue', mode, ttlMs: 60_000 })
+    client.authority<{ id: string; token: string }>({ kind: 'issue', mode, ttlMs: 60_000, maxRuns: mode === 'execute' ? 2 : undefined })
   let owner = await connect()
   const requests = () => owner.authority<{ id: string; operation: string }[]>({ kind: 'pending' })
   const grant = async (decision: string, operation: string) => {
@@ -51,6 +52,13 @@ it('enforces client identity on every transport, preserves pending consent and c
     owner = await connect()
     await grant('once', 'invoke')
     const worker = await connect(child.token)
+    const reserve = { kind: 'reserve', resource: 'workspace', actor: parent.id, ttlMs: 60000 }
+    await expect(worker.authority(reserve)).rejects.toThrow(/Forbidden/)
+    const held = await owner.authority<{ id: string }>(reserve)
+    await expect(worker.invoke('secret')).rejects.toThrow(/reserved/)
+    expect(await worker.authority({ kind: 'budget' })).toEqual({ remainingRuns: 2 })
+    const next = await owner.authority<{ id: string }>({ kind: 'transfer', id: held.id, actor: child.id })
+    await expect(owner.start('secret')).rejects.toThrow(/reserved/)
     expect(await worker.invoke('secret')).toBe(child.id)
     await expect(worker.invoke('secret')).rejects.toThrow(/pending/)
     await expect(worker.start('secret')).rejects.toThrow(/pending/)
@@ -62,12 +70,15 @@ it('enforces client identity on every transport, preserves pending consent and c
     revision = 'a'
     const run = await worker.start('secret')
     expect(run.actor).toBe(child.id)
+    expect(await worker.authority({ kind: 'budget' })).toEqual({ remainingRuns: 0 })
+    await expect(owner.authority({ kind: 'release', id: next.id })).rejects.toThrow(/using/)
     await expect(worker.cancel(run.id)).rejects.toThrow(/Forbidden/)
     await expect(worker.decide(run.id, 'test', 'stop')).rejects.toThrow(/Forbidden/)
     const stream = worker.stream(run.id)
     expect((await stream.next()).value.type).toBe('started')
     await owner.authority({ kind: 'revoke', id: parent.id })
     await vi.waitFor(async () => expect((await owner.get(run.id)).state).toBe('cancelled'))
+    expect(await owner.authority({ kind: 'leases' })).toEqual({ reservations: [], runs: [] })
     await expect(worker.list()).rejects.toThrow(/Forbidden/)
     await expect(connect(child.token)).rejects.toThrow(/Forbidden/)
     await expect((async () => { for await (const _ of stream) { /* drain */ } })()).rejects.toThrow()

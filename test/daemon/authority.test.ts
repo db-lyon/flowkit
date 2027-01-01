@@ -24,6 +24,26 @@ function denied(action: () => unknown) {
   expect(action).toThrow(expect.objectContaining({ status: 403 }))
 }
 
+it('charges a single budget across siblings, restarts and revoked children', () => {
+  const parent = auth.issue(owner, 'execute', ttl, 2)
+  const left = auth.issue(parent.id, 'execute', ttl, 1)
+  const right = auth.issue(parent.id, 'execute', ttl, 50)
+  for (const { id } of [left, right]) auth.decide(owner, request(id), 'persistent')
+  const spend = (id: string) => auth.check(id, 'execute', 'run', 'private request')
+  expect(auth.budget(right.id).remainingRuns).toBe(2)
+  spend(left.id)
+  expect(() => spend(left.id)).toThrow(/limit/)
+  auth.revoke(owner, left.id)
+  auth = new SessionAuthority(dir)
+  expect(auth.budget(right.id).remainingRuns).toBe(1)
+  spend(right.id)
+  expect(() => spend(right.id)).toThrow(/limit/)
+  expect(auth.budget(parent.id).remainingRuns).toBe(0)
+  expect(auth.list(owner).every(item => item.remainingRuns === 0)).toBe(true)
+  expect(() => auth.issue(owner, 'plan', ttl, 2)).toThrow()
+  expect(() => auth.issue(owner, 'execute', ttl, 0)).toThrow()
+})
+
 function request(actor: string, fingerprint = 'private request') {
   denied(() => auth.check(actor, 'execute', 'run', fingerprint))
   const pending = auth.pending(owner).at(-1)!

@@ -109,10 +109,10 @@ export async function startProjectDaemon(options: DaemonOptions) {
           if (closing || !options.invoke || version !== options.version) throw new DaemonError('Incompatible or stopping daemon.')
           reset()
           if (!sessions) return runs.invoke(ctx => options.invoke!(input, ctx, withInvocationSignal(callbacks, ctx.signal)), signal)
-          const binding = await sessions.admit(actor, 'invoke', input)
+          const { binding, claim } = await sessions.admit(actor, 'invoke', input)
           if (closing) throw new DaemonError('Daemon is stopping.')
           return runs.invoke(ctx => sessions.run(actor, ctx, () => runs.cancel(ctx.id),
-            live => options.invoke!(input, { ...live, binding }, withInvocationSignal(callbacks, live.signal))), signal, actor)
+            live => options.invoke!(input, { ...live, binding }, withInvocationSignal(callbacks, live.signal))), signal, actor, claim)
         })
       }
       const { method, args, version } = await readRequest(req)
@@ -137,7 +137,7 @@ export async function startProjectDaemon(options: DaemonOptions) {
           return value
         case 'start':
           if (version !== options.version) throw new DaemonError('Daemon version changed. Stop it after active work finishes.')
-          const binding = await sessions?.admit(actor, 'start', id)
+          const admission = await sessions?.admit(actor, 'start', id)
           if (closing) throw new DaemonError('Daemon is stopping.')
           if (options.lookup) {
             const prior = await options.lookup(id)
@@ -147,7 +147,7 @@ export async function startProjectDaemon(options: DaemonOptions) {
           }
           if (!sessions) return runs.start(id)
           return runs.start(id, (input, ctx) => sessions.run(actor, ctx, () => runs.cancel(ctx.id),
-            live => options.execute(input, { ...live, binding })), actor)
+            live => options.execute(input, { ...live, binding: admission?.binding })), actor, admission?.claim)
         case 'get': return runs.get(id)
         case 'list': return runs.list()
         case 'events': return runs.events(id, request ?? 0)
