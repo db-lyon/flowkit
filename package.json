@@ -1,6 +1,6 @@
 {
   "name": "@db-lyon/flowkit",
-  "version": "0.32.0",
+  "version": "0.33.0",
   "description": "YAML-configured task and flow orchestration engine",
   "type": "module",
   "main": "dist/index.js",
@@ -15,6 +15,7 @@
     "./durable": "./dist/durable/index.js",
     "./daemon": "./dist/daemon/index.js",
     "./recovery": "./dist/recovery/index.js",
+    "./plugins": "./dist/plugins/index.js",
     "./patch": "./dist/patch/index.js"
   },
   "files": [

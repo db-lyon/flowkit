@@ -113,6 +113,7 @@ Steps run one after another, and a run doesn't survive a restart. For durable or
 - [Sources](docs/sources.md): flows from other repositories, the lockfile
 - [Custom tasks](docs/custom-tasks.md): task classes, composite tasks, [shell commands](docs/custom-tasks.md#built-in-shelltask)
 - [AI agents](docs/ai-agents.md): LLM steps and tool-calling agents
+- [Plugins](docs/plugins.md) covers project packages, approval and daemon activation
 - [Project daemons](docs/daemon.md) covers background runs, reconnecting clients and extension services
 - [Recovery](docs/recovery.md) covers diagnosis, patch verification and replaying preflight checks
 - [Guards](docs/guards.md): checks before and after your tool's operations
