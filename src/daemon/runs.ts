@@ -98,13 +98,13 @@ export class ProjectRuns {
   }
 
   /** Attached clients see private results. Other clients see the same redacted history as detached runs. */
-  async invoke<T>(work: (ctx: RunContext) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  async invoke<T>(work: (ctx: RunContext) => Promise<T>, signal?: AbortSignal, actor?: string): Promise<T> {
     signal?.throwIfAborted()
     let outcome: { result: T } | { error: unknown } | undefined
     const run = this.start(undefined, async (_, ctx) => {
       try { outcome = { result: await work(ctx) } }
       catch (error) { outcome = { error }; throw error }
-    })
+    }, actor)
     const cancel = () => this.cancel(run.id)
     signal?.addEventListener('abort', cancel, { once: true })
     try {
@@ -116,11 +116,11 @@ export class ProjectRuns {
     } finally { signal?.removeEventListener('abort', cancel) }
   }
 
-  start(input: unknown, execute = this.options.execute) {
+  start(input: unknown, execute = this.options.execute, actor?: string) {
     if (this.active) throw new DaemonError('Worktree already running ' + this.active.record.run.id)
     const id = randomUUID()
     const time = now()
-    const run: RunSnapshot = { id, state: 'running', createdAt: time, updatedAt: time, cursor: 0 }
+    const run: RunSnapshot = { id, state: 'running', createdAt: time, updatedAt: time, cursor: 0, ...actor && { actor } }
     const record: RecordFile = { run, events: [] }
     this.append(record, 'started')
     this.records.set(id, record)
