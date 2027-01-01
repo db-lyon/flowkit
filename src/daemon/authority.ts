@@ -13,6 +13,7 @@ const operationName = z.string().regex(/^[A-Za-z][A-Za-z0-9._:/-]{0,127}$/)
 const hash = z.string().regex(/^[0-9a-f]{64}$/)
 const time = z.int().nonnegative()
 const client = z.strictObject({
+  remainingRuns: z.int().nonnegative().optional(),
   id: z.uuidv4(), parent: actorId, mode, digest: hash, createdAt: time, expiresAt: time,
 })
 const approval = z.strictObject({
@@ -146,7 +147,8 @@ export class SessionAuthority {
     return { id: actor, mode: actor === 'owner' ? 'owner' : this.subject(this.read(), actor).mode }
   }
 
-  issue(actor: string, requested: AccessMode, ttlMs: number) {
+  issue(actor: string, requested: AccessMode, ttlMs: number, maxRuns?: number) {
+    if (maxRuns !== undefined && (requested !== 'execute' || !Number.isSafeInteger(maxRuns) || maxRuns < 1)) badInput()
     const data = this.read()
     const parent = actor === 'owner' ? undefined : this.subject(data, actor)
     const now = Date.now()
@@ -160,7 +162,7 @@ export class SessionAuthority {
     const id = randomUUID()
     const token = newToken()
     const expiresAt = Math.min(now + ttlMs, parent?.expiresAt ?? Infinity)
-    data.clients.push({ id, parent: actor, mode: requested, digest: digest(token), createdAt: now, expiresAt })
+    data.clients.push({ id, parent: actor, mode: requested, digest: digest(token), createdAt: now, expiresAt, remainingRuns: maxRuns })
     this.record(data, { actor, effect: requested, operation: 'issue', id, outcome: 'allowed' })
     return { id, token }
   }
@@ -175,8 +177,29 @@ export class SessionAuthority {
     this.record(data, { actor, effect: 'control', operation: 'revoke', id, outcome: 'allowed' })
   }
 
-  list(actor: string) {
-    return this.management(actor, 'list').clients.map(({ digest: _, ...visible }) => visible)
+  private budgets(data: State, subject: Client) {
+    const clients = new Map(data.clients.map(item => [item.id, item]))
+    const limits: Client[] = []
+    for (let item: Client | undefined = subject; item; item = clients.get(item.parent)) {
+      if (item.remainingRuns !== undefined) limits.push(item)
+    }
+    return limits
+  }
+
+  budget(actor: string) {
+    const data = this.read()
+    const limits = actor === 'owner' ? [] : this.budgets(data, this.subject(data, actor))
+    return { remainingRuns: limits.length ? Math.min(...limits.map(item => item.remainingRuns!)) : null }
+  }
+
+  list(actor: string): Omit<Client, 'digest'>[] {
+    const data = this.management(actor, 'list')
+    const remaining = new Map<string, number>()
+    return data.clients.map(({ digest: _, remainingRuns, ...visible }) => {
+      const count = Math.min(remainingRuns ?? Infinity, remaining.get(visible.parent) ?? Infinity)
+      remaining.set(visible.id, count)
+      return Number.isFinite(count) ? { ...visible, remainingRuns: count } : visible
+    })
   }
 
   audit(actor: string) {
@@ -200,7 +223,7 @@ export class SessionAuthority {
   }
 
   /** The host supplies a stable, public operation name and a fingerprint of the exact invocation. */
-  check(actor: string, requested: AccessEffect, operation: string, fingerprint: string): void {
+  check(actor: string, requested: AccessEffect, operation: string, fingerprint: string, commit = true): void {
     if (!effect.safeParse(requested).success || !operationName.safeParse(operation).success ||
       typeof fingerprint !== 'string' || !fingerprint.length) badInput()
     const data = this.read()
@@ -213,6 +236,11 @@ export class SessionAuthority {
     if (!subject || requested !== 'execute') {
       this.record(data, { ...detail, outcome: 'allowed' })
       return
+    }
+    const limits = this.budgets(data, subject)
+    if (limits.some(item => item.remainingRuns === 0)) {
+      this.record(data, { ...detail, outcome: 'blocked' })
+      throw new DaemonError('Session run limit reached.', 429)
     }
     let request = data.approvals.find(item => item.actor === actor && item.operation === operation &&
       item.fingerprint === detail.fingerprint)
@@ -233,6 +261,8 @@ export class SessionAuthority {
       this.record(data, { ...detail, id, outcome: 'blocked' })
       forbidden()
     }
+    if (!commit) return
+    for (const item of limits) item.remainingRuns = item.remainingRuns! - 1
     if (decision === 'once') data.approvals.splice(data.approvals.indexOf(request), 1)
     this.record(data, { ...detail, id, outcome: 'allowed' })
   }

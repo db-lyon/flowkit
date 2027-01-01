@@ -42,6 +42,8 @@ interface Project {
 }
 
 export interface DaemonOptions extends Project {
+  /** Exact resource names claimed for the full lifetime of a session-enabled run. */
+  resources?(method: 'start' | 'invoke', input: unknown): readonly string[]
   /** Opt into delegated sessions. Unclassified host operations remain owner-only. */
   access?(method: 'inspect' | 'start' | 'invoke', input: unknown): Promise<AccessRequest> | AccessRequest
   execute(input: unknown, ctx: RunContext): Promise<void>
