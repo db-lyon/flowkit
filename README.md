@@ -2,7 +2,7 @@
 
 Run YAML-defined flows from inside your Node.js app. You write tasks as classes, and flows string them together in layered YAML, so each environment or developer can change a flow without touching the shared file.
 
-No server or database: flowkit runs in your process, which suits CLIs, editor integrations and MCP servers.
+Flowkit runs in your process by default. Use a [project daemon](docs/daemon.md) when work must continue after a client disconnects.
 
 ```bash
 npm install @db-lyon/flowkit   # Node.js 20+
@@ -113,6 +113,7 @@ Steps run one after another, and a run doesn't survive a restart. For durable or
 - [Sources](docs/sources.md): flows from other repositories, the lockfile
 - [Custom tasks](docs/custom-tasks.md): task classes, composite tasks, [shell commands](docs/custom-tasks.md#built-in-shelltask)
 - [AI agents](docs/ai-agents.md): LLM steps and tool-calling agents
+- [Project daemons](docs/daemon.md) covers background runs, reconnecting clients and extension services
 - [Recovery](docs/recovery.md) covers diagnosis, patch verification and replaying preflight checks
 - [Guards](docs/guards.md): checks before and after your tool's operations
 - [API reference](docs/api-reference.md) covers core exports and types.
