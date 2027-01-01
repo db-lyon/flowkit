@@ -61,6 +61,25 @@ A second client can find the run with `client.list()`. Read `client.get(id)` for
 
 The journal retains 50 completed runs and the last 512 events per run. If a cursor expires, read the current snapshot and restart at zero. Labels, events and requests persist on disk. Keep them safe to share. Flowkit omits start input and uncaught exceptions. Each event must fit in 32 KiB.
 
+## Foreground calls and event streams
+
+Use `client.invoke(input, callbacks, signal)` to keep the terminal attached to a run. The host supplies `invoke(input, ctx, callbacks)` alongside `execute`. Both paths share admission, cancellation and history. Use `callbacks.notify('progress', data)` for updates and `await callbacks.call('approve', request)` for a decision. Require an explicit approval before writing. A disconnected client can no longer answer.
+
+Other clients can inspect the run while it executes. Private arguments, callback messages and return values stay off the event stream. Call `ctx.fail()` when a structured result represents a failure that the client still needs to receive.
+
+```ts
+for await (const event of client.stream(id, lastSequence, signal)) {
+  console.log(event.type)
+  lastSequence = event.seq
+}
+```
+
+The stream ends at a terminal state. Aborting a stream stops observation. Aborting an invocation asks the host to cancel its run. After a disconnect, use `get` or `list` before submitting more work. A host can implement `lookup(input)` to return the run ID for a duplicate request. Use `inspect(input)` for host-defined reads that must remain available while a run is active.
+
+Set `replaceIdle: true` with a launch command to replace a mismatched host after its work finishes. Active hosts refuse shutdown. A caller must reconnect after the active run finishes.
+
+For [self-hosted dispatch](remote.md), expose only approved operations through a separate gateway. [Pi Durable sessions](durable.md) let the host associate a delegated turn with its original job across restarts.
+
 ## Host integrations
 
 Hosts with an existing protocol can use `listenLoopback`, discovery files, startup locks, token checks and `EventLog` directly. They own route authorization and shutdown. Keep this transport on the local machine.

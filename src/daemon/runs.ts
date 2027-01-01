@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { DaemonError, type DaemonOptions, type Decision, type RunEvent, type RunSnapshot } from './types.js'
+import { DaemonError, type DaemonOptions, type Decision, type RunContext, type RunEvent, type RunSnapshot } from './types.js'
 
 type RecordFile = { run: RunSnapshot; events: RunEvent[] }
 type Pending = { resolve(answer: Decision): void; timer: NodeJS.Timeout }
@@ -15,6 +15,23 @@ const limit = 50
 export class ProjectRuns {
   private readonly records = new Map<string, RecordFile>()
   private active?: Active
+  private readonly subscribers = new Map<string, Set<() => void>>()
+
+  subscribe(id: string, listener: () => void) {
+    const listeners = this.subscribers.get(id) ?? new Set()
+    this.subscribers.set(id, listeners)
+    listeners.add(listener)
+    return () => {
+      listeners.delete(listener)
+      if (!listeners.size) this.subscribers.delete(id)
+    }
+  }
+
+  private changed(id: string) {
+    for (const listener of this.subscribers.get(id) ?? []) {
+      try { listener() } catch { /* An observer cannot prevent a run from advancing. */ }
+    }
+  }
 
   constructor(private directory: string, private options: DaemonOptions) {
     for (const file of readdirSync(directory)) {
@@ -58,6 +75,7 @@ export class ProjectRuns {
     }
     Object.assign(run, next.run)
     record.events = next.events
+    this.changed(run.id)
   }
 
   list() {
@@ -79,7 +97,26 @@ export class ProjectRuns {
     return events.filter(event => event.seq > after)
   }
 
-  start(input: unknown) {
+  /** Attached clients see private results. Other clients see the same redacted history as detached runs. */
+  async invoke<T>(work: (ctx: RunContext) => Promise<T>, signal?: AbortSignal): Promise<T> {
+    signal?.throwIfAborted()
+    let outcome: { result: T } | { error: unknown } | undefined
+    const run = this.start(undefined, async (_, ctx) => {
+      try { outcome = { result: await work(ctx) } }
+      catch (error) { outcome = { error }; throw error }
+    })
+    const cancel = () => this.cancel(run.id)
+    signal?.addEventListener('abort', cancel, { once: true })
+    try {
+      await this.active!.done
+      if (!outcome) throw new DaemonError('Invocation interrupted.')
+      if ('error' in outcome) throw outcome.error
+      if (run.state === 'cancelled') throw new DaemonError('Run cancelled.')
+      return outcome.result
+    } finally { signal?.removeEventListener('abort', cancel) }
+  }
+
+  start(input: unknown, execute = this.options.execute) {
     if (this.active) throw new DaemonError('Worktree already running ' + this.active.record.run.id)
     const id = randomUUID()
     const time = now()
@@ -89,17 +126,19 @@ export class ProjectRuns {
     this.records.set(id, record)
     const active: Active = { record, abort: new AbortController() }
     this.active = active
-    active.done = Promise.resolve().then(() => this.execute(active, input))
+    active.done = Promise.resolve().then(() => this.execute(active, input, execute))
     return run
   }
 
-  private async execute(active: Active, input: unknown) {
+  private async execute(active: Active, input: unknown, execute: DaemonOptions['execute']) {
     const { record, abort } = active
     const { run } = record
     let success = false
     try {
       abort.signal.throwIfAborted()
-      await this.options.execute(input, {
+      let failed = false
+      await execute(input, {
+        fail: () => { failed = true },
         id: run.id, signal: abort.signal,
         emit: (type, detail) => {
           if (this.active === active) this.append(record, type, detail)
@@ -111,7 +150,7 @@ export class ProjectRuns {
         },
         ask: detail => this.ask(active, detail),
       })
-      success = !active.pending
+      success = !failed && !active.pending
     } catch {
       // Raw errors can contain secrets. Hosts emit safe diagnostics explicitly.
     } finally {
@@ -123,6 +162,7 @@ export class ProjectRuns {
         this.prune()
       } catch {
         run.state = 'failed'
+        this.changed(run.id)
         // A restart treats the last persisted, unfinished record as interrupted.
       }
     }
