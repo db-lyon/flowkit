@@ -1,6 +1,6 @@
 {
   "name": "@db-lyon/flowkit",
-  "version": "0.31.0",
+  "version": "0.32.0",
   "description": "YAML-configured task and flow orchestration engine",
   "type": "module",
   "main": "dist/index.js",
@@ -12,6 +12,7 @@
     "./flow": "./dist/flow/index.js",
     "./dag": "./dist/dag/index.js",
     "./guard": "./dist/guard/index.js",
+    "./durable": "./dist/durable/index.js",
     "./daemon": "./dist/daemon/index.js",
     "./recovery": "./dist/recovery/index.js",
     "./patch": "./dist/patch/index.js"
@@ -47,7 +48,17 @@
     "js-yaml": "^4",
     "zod": "^4.6.7"
   },
+  "peerDependencies": {
+    "@earendil-works/pi-durable": "1.5.2",
+    "@earendil-works/pi-telemetry": "1.5.2"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-durable": { "optional": true },
+    "@earendil-works/pi-telemetry": { "optional": true }
+  },
   "devDependencies": {
+    "@earendil-works/pi-durable": "1.5.2",
+    "@earendil-works/pi-telemetry": "1.5.2",
     "@types/js-yaml": "^4",
     "@types/node": "^20",
     "typescript": "^5",

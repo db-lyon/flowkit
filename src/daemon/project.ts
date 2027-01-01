@@ -1,3 +1,5 @@
+import { serveEvents, streamEvents } from './stream.js'
+import { serveInvocation, invokeRemote, withInvocationSignal } from './rpc.js'
 import { createConnection } from 'node:net'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -71,6 +73,7 @@ export async function startProjectDaemon(options: DaemonOptions) {
   try {
     if ((await live(file))) throw new DaemonError('A project daemon already owns this worktree.')
     const runs = new ProjectRuns(dir, options)
+    const lifecycle = new AbortController()
     const token = newToken()
     let timer: NodeJS.Timeout
     let closing = false
@@ -87,14 +90,34 @@ export async function startProjectDaemon(options: DaemonOptions) {
     async function handle(req: IncomingMessage, res: ServerResponse) {
       if (req.headers.origin !== undefined || req.headers.host !== '127.0.0.1:' + listener.port ||
           !tokensMatch(req.headers.authorization, 'Bearer ' + token)) throw new DaemonError('Forbidden.', 403)
+      if (req.method === 'GET' && req.url?.split('?')[0] === '/v1/events') {
+        if (closing) throw new DaemonError('Daemon is stopping.')
+        reset()
+        return serveEvents(req, res, runs, lifecycle.signal)
+      }
+      if (req.url === '/v1/invoke') {
+        return serveInvocation(req, res, async (input, callbacks, signal, version) => {
+          if (closing || !options.invoke || version !== options.version) throw new DaemonError('Incompatible or stopping daemon.')
+          reset()
+          return runs.invoke(ctx => options.invoke!(input, ctx, withInvocationSignal(callbacks, ctx.signal)), signal)
+        })
+      }
       const { method, args, version } = await readRequest(req)
       if (closing) throw new DaemonError('Daemon is stopping.')
       reset()
       const [id, request, decision] = args
       switch (method) {
         case 'hello': return { key, protocol, version: options.version }
+        case 'inspect':
+          if (!options.inspect || version !== options.version) throw new DaemonError('Incompatible daemon.')
+          return options.inspect(id)
         case 'start':
           if (version !== options.version) throw new DaemonError('Daemon version changed. Stop it after active work finishes.')
+          if (options.lookup) {
+            const prior = await options.lookup(id)
+            if (closing) throw new DaemonError('Daemon is stopping.')
+            if (prior) return runs.get(prior)
+          }
           return runs.start(id)
         case 'get': return runs.get(id)
         case 'list': return runs.list()
@@ -109,16 +132,18 @@ export async function startProjectDaemon(options: DaemonOptions) {
       }
     }
     const listener = await listenLoopback((req, res) => {
-      handle(req, res).then(value => send(res, 200, value), error => {
+      handle(req, res).then(value => { if (!res.headersSent && !res.destroyed) send(res, 200, value) }, error => {
         const failure = error instanceof DaemonError ? error : new DaemonError('Daemon operation failed.', 500)
-        send(res, failure.status, { error: failure.message })
+        if (!res.headersSent && !res.destroyed) send(res, failure.status, { error: failure.message })
       })
     })
+    listener.server.requestTimeout = 0
     async function close() {
       if (closing) return closed
       closing = true
       clearTimeout(timer)
       try {
+        lifecycle.abort()
         await runs.close()
         removeDiscovery(file)
         await listener.close()
@@ -127,8 +152,10 @@ export async function startProjectDaemon(options: DaemonOptions) {
       }
     }
     try {
+      options.initialize?.(dir, lifecycle.signal)
       writeDiscovery(file, { pid: process.pid, port: listener.port, token, key, protocol, version: options.version })
     } catch (error) {
+      lifecycle.abort()
       await listener.close()
       throw error
     }
@@ -155,15 +182,18 @@ function client(record: DiscoveryRecord, version: string) {
     }
   }
   const api: DaemonClient = {
+    invoke: (input, callbacks, signal) => invokeRemote(record, input, callbacks, signal, version),
+    inspect: input => call('inspect', input),
     start: input => call('start', input),
     list: () => call('list'),
     get: id => call('get', id),
     events: (id, after = 0) => call('events', id, after),
+    stream: (id, after, signal) => streamEvents(record, id, after, signal),
     decide: (id, request, decision) => call('decide', id, request, decision),
     cancel: id => call('cancel', id),
     shutdown: async () => { await call('shutdown') },
   }
-  return { api, hello: () => call<{ key: string; protocol: number }>('hello') }
+  return { api, hello: () => call<{ key: string; protocol: number; version: string }>('hello') }
 }
 
 export async function connectProjectDaemon(options: ConnectOptions): Promise<DaemonClient> {
@@ -178,6 +208,11 @@ export async function connectProjectDaemon(options: ConnectOptions): Promise<Dae
       const connection = client(record, options.version)
       const hello = await connection.hello()
       if (hello.key !== key || hello.protocol !== protocol) throw new DaemonError('Incompatible project daemon.')
+      if (options.replaceIdle && options.launch && hello.version !== options.version) {
+        await connection.api.shutdown()
+        await sleep(80)
+        continue
+      }
       return connection.api
     }
     if (!options.launch) throw new DaemonError('No daemon is running for this worktree.', 404)

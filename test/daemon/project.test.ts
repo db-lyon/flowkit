@@ -133,3 +133,49 @@ it('removes malformed pending requests from failed runs', async () => {
   expect(run.state).toBe('failed')
   expect(run.request).toBeUndefined()
 })
+
+it('runs attached and detached clients under one owner and keeps callback data private', async () => {
+  const { client, options, dir } = await fixture(async () => {}, {
+    async invoke(input, ctx, callbacks) {
+      ctx.label('deploy')
+      callbacks.notify('progress', ctx.id)
+      const answer = await callbacks.call('approve', input)
+      if (answer !== true) ctx.fail()
+      return { answer, secret: 'private' }
+    },
+  })
+  const observer = await connectProjectDaemon(options)
+  const progress = vi.fn()
+  const result = await client.invoke('private', {
+    progress,
+    approve: async question => {
+      expect(question).toBe('private')
+      expect(await observer.list()).toMatchObject([{ label: 'deploy', state: 'running' }])
+      await expect(observer.start(null)).rejects.toThrow(/already running/)
+      return true
+    },
+  })
+  expect(result).toEqual({ answer: true, secret: 'private' })
+  const [run] = await observer.list()
+  expect(run!.state).toBe('succeeded')
+  expect(progress).toHaveBeenCalledWith(run!.id)
+  expect(readFileSync(join(dir, run!.id + '.json'), 'utf8')).not.toContain('private')
+  await client.invoke('private', { progress, approve: () => false })
+  expect((await observer.list())[0]!.state).toBe('failed')
+})
+
+it('aborts an attached call from a different client and propagates a host rejection', async () => {
+  const { client, options } = await fixture(async () => {}, {
+    async invoke(_, ctx) {
+      await new Promise<void>(resolve => ctx.signal.addEventListener('abort', () => resolve(), { once: true }))
+    },
+  })
+  const observer = await connectProjectDaemon(options)
+  const result = expect(client.invoke('abort')).rejects.toThrow(/cancelled/)
+  await vi.waitFor(async () => expect(await observer.list()).toHaveLength(1))
+  await expect(connectProjectDaemon({ ...options, version: '2', replaceIdle: true, launch: { command: 'invalid', args: [] } })).rejects.toThrow(/active run/)
+  const [run] = await observer.list()
+  await observer.cancel(run!.id)
+  await result
+  expect((await observer.get(run!.id)).state).toBe('cancelled')
+})
