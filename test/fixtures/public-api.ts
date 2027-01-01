@@ -1,3 +1,10 @@
+import { SourceIndex, searchSources, dependentKeys } from '@db-lyon/flowkit';
+const index = new SourceIndex<string>();
+index.update(new Map([['a', 'openDays']]), (_, value) => [value]);
+const matches: string[] = index.search('days', word => [word], 1);
+const ranked: string[] = searchSources(matches, 'days', word => [word], 1);
+const impacted: string[] = dependentKeys('a', new Map([['b', ['a']]]), 1);
+
 import { discoverProviderTools, providerToolDigest } from '@db-lyon/flowkit';
 const catalog = discoverProviderTools(async () => ({
   tools: [{ name: 'read', inputSchema: { type: 'object' }, providerId: 42 }],
