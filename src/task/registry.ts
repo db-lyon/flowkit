@@ -70,6 +70,8 @@ type SourceContextFor = (source: SourceAddress) => Record<string, unknown> | und
 const EMPTY_CONTEXT: Readonly<Record<string, unknown>> = Object.freeze({});
 
 export interface TaskRegistryOptions {
+  /** Authorize project code before resolving it, including on cache hits. */
+  beforeDynamic?: (name: string) => void | Promise<void>;
   /** Resolve only registered names and class paths, including aliases to them. */
   registeredOnly?: boolean;
   /**
@@ -111,8 +113,10 @@ export class TaskRegistry {
   private scopeContextCache = new Map<string, Record<string, unknown>>();
   private hostFolder: string | undefined;
   private readonly registeredOnly: boolean;
+  private readonly beforeDynamic: TaskRegistryOptions['beforeDynamic'];
 
   constructor(options: TaskRegistryOptions = {}) {
+    this.beforeDynamic = options.beforeDynamic;
     this.registeredOnly = options.registeredOnly ?? false;
     this.baseDir = options.baseDir;
     this.hostFolder = options.hostDir;
@@ -283,6 +287,12 @@ export class TaskRegistry {
 
     if (this.registeredOnly) throw new Error('Task is not registered.');
     const source = sourceScope(name, Object.keys(this.sourceMap));
+    if (source) {
+      const target = name.slice(source.length + 1);
+      const registered = !scriptExtension(target) && this.nameMap.get(target);
+      if (registered) return registered;
+    }
+    await this.beforeDynamic?.(name);
     if (source) return this.resolveInSource(name, source);
 
     return this.loadDynamic(name);
@@ -308,9 +318,6 @@ export class TaskRegistry {
       }
       return this.loadInSource(label, name, file, path.basename(target, ext));
     }
-
-    const registered = this.nameMap.get(target);
-    if (registered) return registered;
 
     const classPath = target.replace(/\./g, '/');
     const candidates = (this.candidatesFor ?? defaultCandidates)(classPath, src.root).map((c) =>
