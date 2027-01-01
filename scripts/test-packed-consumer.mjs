@@ -67,6 +67,8 @@ new FlowRunner({ tasks: {}, flows: {}, agents: {}, registry: new TaskRegistry(),
   writeFileSync(
     join(workspace, 'runtime.mjs'),
     `import { AgentPromptTask, AgentTask, FlowRunner, LLMAbortError, TaskRegistry } from '@db-lyon/flowkit';
+import { PluginCatalog, PluginRuntime } from '@db-lyon/flowkit/plugins';
+if (![PluginCatalog, PluginRuntime].every(x => typeof x === 'function')) throw new Error('missing plugin API');
 import { connectProjectDaemon, startProjectDaemon, ExtensionServices } from '@db-lyon/flowkit/daemon';
 import { StepApprovals, readOnlyGuard } from '@db-lyon/flowkit/guard';
 if (![connectProjectDaemon, startProjectDaemon, ExtensionServices, StepApprovals, readOnlyGuard].every(x => typeof x === 'function')) throw new Error('missing daemon or guard export');

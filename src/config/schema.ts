@@ -367,7 +367,10 @@ export const projectFix = z.union([z.boolean(), z.strictObject({
   enabled: z.boolean(),
   commit: z.strictObject({ instructions: z.string().trim().min(1).max(4000) }).optional(),
 })]).optional();
-export const recoveryProviderName = z.enum(['local', 'openai', 'anthropic', 'openai-compatible']);
+export const recoveryProviderName = z.union([
+  z.enum(['local', 'openai', 'anthropic', 'openai-compatible']),
+  z.templateLiteral(['plugin:', z.string().regex(/^[a-z][a-z0-9_-]{0,79}$/)]),
+]);
 export const RecoverySettingsSchema = fixOptions.extend({
   provider: recoveryProviderName.optional(),
   endpoint: z.string().trim().min(1).optional(),
