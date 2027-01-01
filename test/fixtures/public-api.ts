@@ -1,3 +1,12 @@
+import { discoverProviderTools, providerToolDigest } from '@db-lyon/flowkit';
+const catalog = discoverProviderTools(async () => ({
+  tools: [{ name: 'read', inputSchema: { type: 'object' }, providerId: 42 }],
+}));
+catalog.then(([tool]) => {
+  const id: number = tool.providerId;
+  const digest: string = providerToolDigest(tool);
+});
+
 import type {
   HostSourceDefinition,
   LoadedSource,

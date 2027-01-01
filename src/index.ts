@@ -192,6 +192,9 @@ export {
 } from './dag/resolver.js';
 export type { DagNode } from './dag/resolver.js';
 
+export { discoverProviderTools, providerToolDigest } from './provider-catalog.js';
+export type { ProviderTool, ProviderToolPage } from './provider-catalog.js';
+
 // Logger
 export type { Logger } from './logger.js';
 export { noopLogger } from './logger.js';

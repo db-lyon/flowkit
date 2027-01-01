@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.38.0
+
+Use [provider catalogs](provider-catalog.md) to list tools across pages and detect changes to a tool before calling it.
+
 ## 0.25.0
 
 ### Environment and terminal for shell commands
