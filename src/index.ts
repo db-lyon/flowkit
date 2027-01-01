@@ -192,6 +192,7 @@ export {
 } from './dag/resolver.js';
 export type { DagNode } from './dag/resolver.js';
 
+export { SourceIndex, dependentKeys, searchSources } from './source-index.js';
 export { discoverProviderTools, providerToolDigest } from './provider-catalog.js';
 export type { ProviderTool, ProviderToolPage } from './provider-catalog.js';
 
