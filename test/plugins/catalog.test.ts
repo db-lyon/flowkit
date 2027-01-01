@@ -110,3 +110,22 @@ it('requires explicit plugin model selection and does not inherit unrelated endp
     .toEqual({ provider: 'plugin:local', model: 'demo' })
   expect(() => resolveRecoveryModel({ provider: 'plugin:../evil', model: 'demo' }, {}, {})).toThrow()
 })
+
+it('restores multiple pinned local directories independently without enabling a partial project', async () => {
+  const first = plugin
+  await catalog.manage('install', first, allow)
+  plugin = join(base, 'second')
+  mkdirSync(plugin)
+  write('package.json', '{"name":"other","version":"1.0.0"}')
+  write('test.plugin.yml', 'name: other\ncontributes: { ui: index.html }')
+  write('index.html', '<title>Other</title>')
+  await catalog.manage('install', plugin, allow)
+  const lock = join(base, 'project', 'test.lock')
+  const before = readFileSync(lock, 'utf8')
+  rmSync(join(base, 'cache'), { recursive: true })
+  await catalog.manage('install', first, allow)
+  await expect(catalog.load()).rejects.toThrow(/approve/)
+  await catalog.manage('install', plugin, allow)
+  expect((await catalog.load()).map(p => p.name)).toEqual(['acme', 'other'])
+  expect(readFileSync(lock, 'utf8')).toBe(before)
+})

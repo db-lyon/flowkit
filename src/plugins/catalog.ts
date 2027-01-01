@@ -109,6 +109,7 @@ export class PluginCatalog {
       return [existing]
     }
     if (operation === 'update' && !spec) throw new Error('Choose a plugin to update.')
+    let restoring = false
     const selected = new Set<string>()
     const next = new Map(pins.map(p => [p.name, pin(p)]))
     if (spec) {
@@ -121,6 +122,8 @@ export class PluginCatalog {
         next.has(installed.name) && next.get(installed.name)?.integrity !== installed.integrity)) {
         throw new Error(`Use update to change the installed version of ${installed.name}.`)
       }
+      const prior = next.get(installed.name)
+      restoring = operation === 'install' && prior?.integrity === installed.integrity && !!prior.local === !!target.path
       next.set(installed.name, pin({ ...installed, ...target.path && { local: true } }))
       selected.add(installed.name)
     }
@@ -134,10 +137,14 @@ export class PluginCatalog {
     const ordered = [...entries.map(entry => next.get(entry.name)!), ...[...next.values()].filter(p => !entries.some(e => e.name === p.name))]
     const plugins: ResolvedPlugin[] = []
     for (const p of ordered) {
+      // A new checkout may need several local directories. Defer only missing
+      // siblings of an unchanged pin. load() still requires the complete set.
       const dir = !spec && !p.local ? await restorePlugin(this.cache, p) : await resolvePlugin(this.cache, p).catch(error => {
+        if (restoring && !selected.has(p.name) && error.code === 'ENOENT') return undefined
         if (p.local && error.code === 'ENOENT') throw new Error(`Supply the local directory for ${p.name}.`)
         throw error
       })
+      if (!dir) continue
       plugins.push(describePlugin(this.config, dir, p))
     }
     this.config.validate?.(plugins)
@@ -150,7 +157,7 @@ export class PluginCatalog {
     const added: PluginPin[] = []
     try {
       for (const p of pending) { this.approve(p); added.push(p) }
-      if (spec || pins.length !== entries.length) save(ordered)
+      if ((spec && !restoring) || pins.length !== entries.length) save(ordered)
     } catch (error) {
       for (const p of added) rmSync(this.receipt(p), { force: true })
       throw error
