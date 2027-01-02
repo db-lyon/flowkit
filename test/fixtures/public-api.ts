@@ -1,9 +1,21 @@
+import {
+  gitFileHistory, stronglyConnectedComponents, semanticSearch, ollamaEmbedder, SourceVectorCache,
+  type SourceSnapshot, type SourceCommit, type SemanticSearchOptions,
+} from '@db-lyon/flowkit';
 import { SourceIndex, searchSources, dependentKeys } from '@db-lyon/flowkit';
 const index = new SourceIndex<string>();
 index.update(new Map([['a', 'openDays']]), (_, value) => [value]);
 const matches: string[] = index.search('days', word => [word], 1);
 const ranked: string[] = searchSources(matches, 'days', word => [word], 1);
 const impacted: string[] = dependentKeys('a', new Map([['b', ['a']]]), 1);
+const groups: string[][] = stronglyConnectedComponents(new Map([['a', ['b']]]));
+const snapshot: SourceSnapshot<string> = index.snapshot('v1');
+index.restore(snapshot, 'v1', String);
+const history: Promise<SourceCommit[]> = gitFileHistory('.', ['example.ts'], 1);
+const vectorOptions: SemanticSearchOptions = {
+  embed: ollamaEmbedder('example'), model: 'local:example', cache: new SourceVectorCache(),
+};
+semanticSearch(ranked, 'days', item => [item], 1, vectorOptions);
 
 import { discoverProviderTools, providerToolDigest } from '@db-lyon/flowkit';
 const catalog = discoverProviderTools(async () => ({

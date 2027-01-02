@@ -1,4 +1,13 @@
-type Source<T> = { content: string; items: T[] };
+import { createHash } from 'node:crypto';
+import { readSnapshot, writeSnapshot } from './source-snapshot.js';
+
+type Source<T> = { hash: string; items: T[] };
+type Decoder<T> = (item: unknown, path: string) => T;
+export type SourceSnapshot<T> = {
+  format: 1;
+  version: string;
+  files: Array<Source<T> & { path: string }>;
+};
 
 function words(text: string): string[] {
   return text.normalize('NFKC')
@@ -42,14 +51,54 @@ function rank(terms: string[], compact: string, fields: readonly string[]): numb
 /** In-memory parse cache. Supply a complete snapshot on each update. */
 export class SourceIndex<T> {
   private sources = new Map<string, Source<T>>();
+  private staged = new Map<string, Source<T>>();
+
+  snapshot(version: string): SourceSnapshot<T> {
+    return { format: 1, version, files: Array.from(this.sources, ([path, { hash, items }]) =>
+      ({ path, hash, items: [...items] })) };
+  }
+
+  /** Stage decoded items. Only update can make them visible after checking the current contents. */
+  restore(data: unknown, version: string, decode: Decoder<T>): void {
+    this.sources.clear();
+    this.staged.clear();
+    const snapshot = data as Partial<SourceSnapshot<unknown>> | null;
+    if (snapshot?.format !== 1 || snapshot.version !== version || !Array.isArray(snapshot.files)) return;
+    const seen = new Set<string>();
+    for (const file of snapshot.files) {
+      if (!file || typeof file.path !== 'string') continue;
+      if (seen.has(file.path)) {
+        this.staged.delete(file.path);
+        continue;
+      }
+      seen.add(file.path);
+      if (typeof file.hash !== 'string' || !/^[a-f0-9]{64}$/.test(file.hash) || !Array.isArray(file.items)) continue;
+      try {
+        const items = Array.from(file.items, item => decode(item, file.path));
+        this.staged.set(file.path, { hash: file.hash, items });
+      } catch {
+        // A rejected item invalidates this entire file.
+      }
+    }
+  }
+
+  async load(file: string, version: string, decode: Decoder<T>): Promise<void> {
+    this.restore(await readSnapshot(file), version, decode);
+  }
+
+  async save(file: string, version: string): Promise<void> {
+    await writeSnapshot(file, this.snapshot(version));
+  }
 
   update(files: ReadonlyMap<string, string>, parse: (path: string, content: string) => T[]): void {
     const next = new Map<string, Source<T>>();
     for (const [path, content] of files) {
-      const previous = this.sources.get(path);
-      next.set(path, previous?.content === content ? previous : { content, items: parse(path, content) });
+      const hash = createHash('sha256').update(content, 'utf16le').digest('hex');
+      const previous = this.sources.get(path) ?? this.staged.get(path);
+      next.set(path, previous?.hash === hash ? previous : { hash, items: parse(path, content) });
     }
     this.sources = next;
+    this.staged.clear();
   }
 
   private *items(): IterableIterator<T> {
@@ -115,4 +164,48 @@ export function dependentKeys(key: string, edges: ReadonlyMap<string, readonly s
     }
   }
   return queue.slice(1);
+}
+
+/** Iterative Kosaraju traversal. Includes isolated keys and dependency-only nodes. */
+export function stronglyConnectedComponents(edges: ReadonlyMap<string, readonly string[]>): string[][] {
+  const incoming = new Map<string, string[]>();
+  for (const [key, targets] of edges) {
+    if (!incoming.has(key)) incoming.set(key, []);
+    for (const target of targets) {
+      const list = incoming.get(target);
+      if (list) list.push(key);
+      else incoming.set(target, [key]);
+    }
+  }
+  const seen = new Set<string>();
+  const finished: string[] = [];
+  for (const root of incoming.keys()) {
+    if (seen.has(root)) continue;
+    const stack = [{ key: root, next: 0 }];
+    seen.add(root);
+    while (stack.length) {
+      const frame = stack[stack.length - 1];
+      const targets = edges.get(frame.key);
+      if (!targets || frame.next === targets.length) {
+        finished.push(frame.key);
+        stack.pop();
+        continue;
+      }
+      const key = targets[frame.next++];
+      if (!seen.has(key)) {
+        seen.add(key);
+        stack.push({ key, next: 0 });
+      }
+    }
+  }
+  const groups: string[][] = [];
+  for (const root of finished.reverse()) {
+    if (!seen.delete(root)) continue;
+    const group = [root];
+    for (const key of group) {
+      for (const from of incoming.get(key)!) if (seen.delete(from)) group.push(from);
+    }
+    groups.push(group);
+  }
+  return groups;
 }
