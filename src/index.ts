@@ -197,7 +197,9 @@ export type { SourceSnapshot } from './source-index.js';
 export { gitFileHistory } from './source-history.js';
 export type { SourceCommit } from './source-history.js';
 export { semanticSearch, SourceVectorCache, ollamaEmbedder } from './source-vectors.js';
-export type { SemanticSearchOptions } from './source-vectors.js';
+export type { SemanticSearchOptions, SemanticSearchProgress } from './source-vectors.js';
+export { ollamaModelDigest, OllamaError } from './source-ollama.js';
+export { rankHybrid } from './source-hybrid.js';
 export { discoverProviderTools, providerToolDigest } from './provider-catalog.js';
 export type { ProviderTool, ProviderToolPage } from './provider-catalog.js';
 

@@ -3,7 +3,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, mkdir, open, rename, unlink } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 
-const maxBytes = 64 * 1024 * 1024;
+export const maxSnapshotBytes = 64 * 1024 * 1024;
 
 function privateToUser(info: Stats): boolean {
   return !process.getuid || (info.uid === process.getuid() && !(info.mode & 0o077));
@@ -27,7 +27,7 @@ async function check(file: string, create: boolean) {
 export async function readSnapshot(file: string): Promise<unknown> {
   try {
     const info = await check(file, false);
-    if (!info || info.size > maxBytes) return;
+    if (!info || info.size > maxSnapshotBytes) return;
     const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
     try {
       const actual = await handle.stat();
@@ -45,7 +45,7 @@ export async function readSnapshot(file: string): Promise<unknown> {
 
 export async function writeSnapshot(file: string, data: unknown): Promise<void> {
   const json = JSON.stringify(data);
-  if (Buffer.byteLength(json) > maxBytes) throw new Error('Source snapshot exceeds 64 MiB');
+  if (Buffer.byteLength(json) > maxSnapshotBytes) throw new Error('Source snapshot exceeds 64 MiB');
   await check(file, true);
   const temp = join(dirname(file), randomUUID() + '.tmp');
   const handle = await open(temp, 'wx', 0o600);
