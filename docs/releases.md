@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.40.0
+
+[Reuse parsed files after a restart](source-index.md), group mutually dependent components and inspect their Git history. [Search by meaning](source-vectors.md) with your own embedding function or a locally installed Ollama model.
+
 ## 0.39.0
 
 [Index source files](source-index.md) in memory, search across identifiers and labels, and find components that depend on a changed key.
