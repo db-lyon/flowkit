@@ -1,5 +1,9 @@
 # Release notes
 
+## 0.41.0
+
+[Save document embeddings](source-vectors.md) between searches, resume after a failed batch and combine similarity scores with exact name matches. Check the installed Ollama model’s digest before reusing its vectors.
+
 ## 0.40.0
 
 [Reuse parsed files after a restart](source-index.md), group mutually dependent components and inspect their Git history. [Search by meaning](source-vectors.md) with your own embedding function or a locally installed Ollama model.

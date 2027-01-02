@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ollamaEmbedder, semanticSearch } from '../src/source-vectors.js';
+import { OllamaError, ollamaModelDigest } from '../src/source-ollama.js';
 
-afterEach(() => { vi.unstubAllGlobals(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('requests embeddings only from loopback and disables redirects and truncation', async () => {
   const send = vi.fn()
@@ -42,7 +43,51 @@ it('fails without leaking server text, following redirects or downloading a miss
   vi.stubGlobal('fetch', send);
   for (const response of responses) {
     send.mockResolvedValueOnce(response);
-    await expect(ollamaEmbedder('example')(['query'])).rejects.toThrow(/^Could not get embeddings\.[^.]*\.$/);
+    const failure = expect(ollamaEmbedder('example')(['query'])).rejects;
+    await failure.toBeInstanceOf(OllamaError);
+    await failure.not.toThrow(/private text|invalid\.example/);
   }
   expect(send).toHaveBeenCalledTimes(responses.length);
+});
+
+it('allows extra time for the first embedding and distinguishes timeouts from connection failures', async () => {
+  const timeout = vi.spyOn(AbortSignal, 'timeout');
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ embeddings: [[1]] }))
+    .mockRejectedValue(new Error('private text'));
+  vi.stubGlobal('fetch', send);
+  const embed = ollamaEmbedder('model');
+  await embed(['q']);
+  await expect(embed(['doc'])).rejects.toMatchObject({ code: 'unavailable' });
+  expect(timeout.mock.calls).toEqual([[180_000], [60_000]]);
+  timeout.mockReturnValueOnce(AbortSignal.abort());
+  await expect(embed(['doc'])).rejects.toMatchObject({ code: 'timeout' });
+});
+
+it('looks up the requested tag on loopback, accepting only the current local model digest', async () => {
+  const digest = 'abc12345'.repeat(8);
+  const models = [
+    { name: 'example:1', digest: 'f'.repeat(64) },
+    { name: 'example:latest', digest },
+  ];
+  const send = vi.fn().mockResolvedValueOnce(Response.json({ models }))
+    .mockResolvedValueOnce(Response.json({ models }))
+    .mockResolvedValueOnce(Response.json({ models }));
+  vi.stubGlobal('fetch', send);
+  expect(await ollamaModelDigest('example')).toBe(digest);
+  expect(await ollamaModelDigest('example:1')).toBe('f'.repeat(64));
+  await expect(ollamaModelDigest('other')).rejects.toMatchObject({ code: 'missing' });
+  expect(send).toHaveBeenCalledWith('http://127.0.0.1:11434/api/tags',
+    expect.objectContaining({ method: 'GET', redirect: 'error', credentials: 'omit' }));
+});
+
+it('rejects ambiguous or malformed digests, remote aliases and cancellation', async () => {
+  const item = { name: 'example', digest: 'a'.repeat(64) };
+  const send = vi.fn();
+  vi.stubGlobal('fetch', send);
+  for (const models of [[item, item], [{ ...item, digest: 'bad' }], [{ ...item, remote_host: 'https://example.org' }]]) {
+    send.mockResolvedValueOnce(Response.json({ models }));
+    await expect(ollamaModelDigest('example')).rejects.toBeInstanceOf(OllamaError);
+  }
+  await expect(ollamaModelDigest('example', AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+  expect(send).toHaveBeenCalledTimes(3);
 });

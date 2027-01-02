@@ -9,7 +9,7 @@ export type SourceSnapshot<T> = {
   files: Array<Source<T> & { path: string }>;
 };
 
-function words(text: string): string[] {
+export function words(text: string): string[] {
   return text.normalize('NFKC')
     .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
     .replace(/([\p{Ll}\p{N}])(\p{Lu})/gu, '$1 $2')
