@@ -1,5 +1,19 @@
 import { words } from './source-index.js';
 
+/** Format retrieval inputs before embedding. Keep the original text for lexical ranking. */
+export function retrievalText(model: string): {
+  query: (text: string) => string;
+  document: (title: string, body: string) => string;
+} {
+  if (/^embeddinggemma(?::[^:]+)?$/i.test(model)) {
+    return {
+      query: text => 'task: search result | query: ' + text,
+      document: (title, body) => 'title: ' + (title || 'none') + ' | text: ' + body,
+    };
+  }
+  return { query: text => text, document: (title, body) => [title, body].filter(Boolean).join('\n') };
+}
+
 function lexical(query: string[]) {
   const phrase = ' ' + query.join(' ') + ' ';
   const compact = query.join('');
@@ -21,7 +35,7 @@ function lexical(query: string[]) {
       }
       for (const token of tokens) if (terms.has(token)) found.add(token);
     }
-    return Math.max(bonus, terms.size ? 0.5 * found.size / terms.size : 0);
+    return Math.max(bonus, terms.size ? 0.5 * (found.size / terms.size) ** 2 : 0);
   };
 }
 

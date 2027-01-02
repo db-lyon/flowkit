@@ -1,6 +1,6 @@
 import {
   gitFileHistory, stronglyConnectedComponents, semanticSearch, ollamaEmbedder, SourceVectorCache,
-  rankHybrid, ollamaModelDigest, OllamaError, type SemanticSearchProgress,
+  rankHybrid, retrievalText, ollamaModelDigest, OllamaError, type SemanticSearchProgress,
   type SourceSnapshot, type SourceCommit, type SemanticSearchOptions,
 } from '@db-lyon/flowkit';
 import { SourceIndex, searchSources, dependentKeys } from '@db-lyon/flowkit';
@@ -20,7 +20,8 @@ async function searchCache(file: string) {
   const cache = new SourceVectorCache();
   await cache.load(file);
   const model = await ollamaModelDigest('example');
-  const hits = await semanticSearch(ranked, 'days', item => [item], ranked.length, {
+  const text = retrievalText('embeddinggemma');
+  const hits = await semanticSearch(ranked, text.query('days'), item => [text.document('', item)], ranked.length, {
     ...vectorOptions, model, cache,
     onProgress: async (progress: SemanticSearchProgress) => {
       if (progress.embedded && cache.size) await cache.save(file);

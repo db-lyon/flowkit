@@ -5,7 +5,9 @@ Use `semanticSearch` when a query and a document might use different words for t
 The example requires a running Ollama service and an installed embedding model. Choose a model you trust to run locally. The service receives the query and the fields you select. A loopback address alone cannot guarantee what the service does with them.
 
 ```ts
-import { ollamaEmbedder, ollamaModelDigest, rankHybrid, semanticSearch, SourceVectorCache } from '@db-lyon/flowkit';
+import {
+  ollamaEmbedder, ollamaModelDigest, rankHybrid, retrievalText, semanticSearch, SourceVectorCache,
+} from '@db-lyon/flowkit';
 
 const model = 'embeddinggemma';
 const embed = ollamaEmbedder(model);
@@ -16,9 +18,12 @@ const jobs = [
 ];
 
 const revision = 'ollama:' + await ollamaModelDigest(model);
-const hits = await semanticSearch(jobs, 'proof of purchase',
-  job => [job.name, job.description], 2, { embed, model: revision, cache });
+const text = retrievalText(model);
+const hits = await semanticSearch(jobs, text.query('proof of purchase'),
+  job => [text.document(job.name, job.description)], 2, { embed, model: revision, cache });
 ```
+
+`retrievalText` formats queries and documents for [EmbeddingGemma](https://huggingface.co/google/embeddinggemma-300m), including tagged versions. For other models it leaves the query unchanged and joins the title and body with a newline when both are present.
 
 Each result contains the original `item` and a cosine similarity `score` from −1 to 1. Higher scores rank first. Ties keep input order. Even a weak match can appear in the results. Decide whether to apply a minimum score using examples from your application.
 
@@ -28,7 +33,7 @@ Use `rankHybrid` when people search for both names and descriptions. Put the ide
 
 ```ts
 const query = 'dispatch';
-const candidates = await semanticSearch(jobs, query, job => [job.name, job.description],
+const candidates = await semanticSearch(jobs, text.query(query), job => [text.document(job.name, job.description)],
   jobs.length, { embed, model: revision, cache });
 const best = rankHybrid(candidates, query, job => [job.name, job.description], 1);
 ```
@@ -46,7 +51,7 @@ Choose an absolute `cacheFile` path in a private directory outside the checkout.
 ```ts
 await cache.load(cacheFile);
 try {
-  await semanticSearch(jobs, query, job => [job.name, job.description], 2, {
+  await semanticSearch(jobs, text.query(query), job => [text.document(job.name, job.description)], 2, {
     embed, model: revision, cache,
     onProgress({ completed, total, cached }) {
       console.log(completed + '/' + total + ' documents, ' + cached + ' cached');

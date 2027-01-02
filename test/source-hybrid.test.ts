@@ -1,5 +1,26 @@
 import { expect, it } from 'vitest';
-import { rankHybrid } from '../src/source-hybrid.js';
+import { rankHybrid, retrievalText } from '../src/source-hybrid.js';
+
+it('formats EmbeddingGemma retrieval prompts only for the named model', () => {
+  for (const name of ['embeddinggemma', 'EmbeddingGemma:latest', 'EMBEDDINGGEMMA:300m']) {
+    const text = retrievalText(name);
+    expect(text.query('renewal')).toBe('task: search result | query: renewal');
+    expect(text.document('Date', 'details')).toBe('title: Date | text: details');
+    expect(text.document('', 'details')).toBe('title: none | text: details');
+  }
+  const other = retrievalText('embeddinggemma-custom');
+  expect(other.query('renewal')).toBe('renewal');
+  expect(other.document('Date', 'details')).toBe('Date\ndetails');
+  expect(other.document('', 'details')).toBe('details');
+  expect(other.document('Date', '')).toBe('Date');
+});
+
+it('keeps weak word overlap below a stronger semantic match', () => {
+  const hits = [{ item: 'date', score: 0.3 }, { item: 'expiry', score: 0.5 }, { item: 'date of renewal', score: 0.2 }];
+  const ranked = rankHybrid(hits, 'renewal date', item => [item], 3);
+  expect(ranked.map(hit => hit.item)).toEqual(['date of renewal', 'expiry', 'date']);
+  expect(ranked.map(hit => hit.rankScore)).toEqual([0.7, 0.5, 0.425]);
+});
 
 it('prioritizes an exact name over other labels and perfect semantic matches without modifying cosine scores', () => {
   const hits = [
